@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,29 +24,25 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
-import coil.imageLoader
-import coil.request.CachePolicy
-import coil.request.ImageRequest
 import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
+import com.opentv.app.data.LogoCache
 import com.opentv.app.ui.theme.Glass
 import com.opentv.app.ui.theme.LocalDarkTheme
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 
 fun Context.findActivity(): Activity? {
     var c = this
@@ -86,33 +83,49 @@ fun ThemeToggle(vm: MainViewModel) {
     }
 }
 
+/**
+ * A channel's logo, or its first letter when there is none / it cannot be loaded.
+ *
+ * [background] = null uses the theme tile colour; the player's circular strip passes white so any
+ * logo (usually drawn for a white background) is readable. Logos shown here are read from the
+ * offline cache but never written to it (see [LogoCache]): only played channels are kept offline.
+ */
 @Composable
 fun ChannelLogo(
     ref: ChannelRef,
     showLogo: Boolean,
     modifier: Modifier = Modifier.size(44.dp),
     glass: Boolean = false,
+    shape: Shape = RoundedCornerShape(10.dp),
+    background: Color? = null,
+    contentPadding: Dp = 4.dp,
 ) {
     val cs = MaterialTheme.colorScheme
-    val tile = if (glass) Glass.Row else cs.surfaceVariant
+    val tile = background ?: if (glass) Glass.Row else cs.surfaceVariant
+    val letterColor = when {
+        background != null -> Color(0xFF0E1116) // dark letter on the custom (light) tile
+        glass -> Glass.Text
+        else -> cs.onSurfaceVariant
+    }
     val initial: @Composable () -> Unit = {
-        Box(Modifier.background(tile), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 ref.name.take(1).uppercase(),
-                color = if (glass) Glass.Text else cs.onSurfaceVariant,
+                color = letterColor,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
             )
         }
     }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(tile), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(shape).background(tile), contentAlignment = Alignment.Center) {
         if (showLogo && ref.logo.isNotBlank()) {
-            // Served from the persistent disk cache (see OpenTvApplication) when offline.
+            val context = LocalContext.current
+            val request = remember(ref.logo) { LogoCache.listRequest(context, ref.logo) }
             SubcomposeAsyncImage(
-                model = ref.logo,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(44.dp).padding(4.dp),
+                modifier = Modifier.fillMaxSize().padding(contentPadding),
                 loading = { initial() },
                 error = { initial() },
             )
@@ -192,40 +205,3 @@ fun NowPlayingBar(title: String, onOpen: () -> Unit, onClose: () -> Unit, modifi
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Stop", tint = cs.onSurface) }
     }
 }
-
-/**
- * Quietly downloads the logos of [refs] into the persistent disk cache while the list is on
- * screen, so they are still there next time even with no connection. Skipped in data saver.
- */
-@Composable
-fun PrefetchLogos(refs: List<ChannelRef>?, enabled: Boolean) {
-    val context = LocalContext.current
-    LaunchedEffect(refs, enabled) {
-        if (!enabled || refs == null) return@LaunchedEffect
-        val urls = refs.asSequence()
-            .map { it.logo }
-            .filter { it.startsWith("http") }
-            .distinct()
-            .take(MAX_PREFETCH)
-            .toList()
-        if (urls.isEmpty()) return@LaunchedEffect
-        delay(1200) // let the logos that are actually visible load first
-        val loader = context.imageLoader
-        for (batch in urls.chunked(6)) {
-            coroutineScope {
-                batch.map { url ->
-                    async {
-                        loader.execute(
-                            ImageRequest.Builder(context)
-                                .data(url)
-                                .memoryCachePolicy(CachePolicy.DISABLED) // disk only
-                                .build()
-                        )
-                    }
-                }.awaitAll()
-            }
-        }
-    }
-}
-
-private const val MAX_PREFETCH = 300

@@ -60,9 +60,11 @@ fun UpdateScreen(updater: UpdateManager) {
     val cs = MaterialTheme.colorScheme
     val info = updater.info ?: return
 
+    val busy = updater.downloading || updater.installing
     val buttonLabel = when {
         updater.downloading && updater.progress in 0..99 -> "Downloading… ${updater.progress}%"
         updater.downloading -> "Downloading…"
+        updater.installing -> "Installing…"
         updater.error != null -> "Try again"
         else -> "Install update"
     }
@@ -99,13 +101,21 @@ fun UpdateScreen(updater: UpdateManager) {
             }
 
             Spacer(Modifier.height(24.dp))
-            if (updater.downloading) {
-                if (updater.progress in 0..100) {
+            if (busy) {
+                if (updater.downloading && updater.progress in 0..100) {
                     LinearProgressIndicator(progress = { updater.progress / 100f }, modifier = Modifier.fillMaxWidth())
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+                if (updater.installing) {
+                    Text(
+                        "OpenTV will close while it updates. Open it again when it has finished.",
+                        color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
             }
 
             updater.error?.let {
@@ -115,7 +125,7 @@ fun UpdateScreen(updater: UpdateManager) {
             if (updater.needsInstallPermission) {
                 Text(
                     "Android needs your permission once: turn on \"Allow from this source\" for OpenTV, " +
-                        "come back, and tap Install update again.",
+                        "then come back. The update starts by itself.",
                     color = cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
@@ -124,7 +134,7 @@ fun UpdateScreen(updater: UpdateManager) {
 
             Button(
                 onClick = { updater.install() },
-                enabled = !updater.downloading,
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 Text(buttonLabel, fontSize = 16.sp)

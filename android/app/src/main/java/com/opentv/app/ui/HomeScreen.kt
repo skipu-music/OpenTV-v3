@@ -50,9 +50,6 @@ fun HomeScreen(vm: MainViewModel) {
     val q = query.trim().lowercase()
     val countries = if (q.isEmpty()) vm.countries else vm.countries.filter { it.name.lowercase().contains(q) }
 
-    // Logos the user has already seen are fetched into the disk cache so they work offline.
-    PrefetchLogos(vm.library.recents.toList() + vm.library.favorites.toList(), !vm.playback.dataSaver)
-
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -97,7 +94,7 @@ fun HomeScreen(vm: MainViewModel) {
 
         if (results.isNotEmpty()) {
             item { Header("Channels") }
-            items(results) { ref -> vm.channelRow(ref, results) }
+            items(results) { ref -> vm.channelRow(ref, results, "Search") }
         }
 
         if (q.isEmpty()) {
@@ -116,7 +113,7 @@ fun HomeScreen(vm: MainViewModel) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(vm.library.recents) { ref ->
-                            RecentTile(ref, !vm.playback.dataSaver) { vm.open(ref, vm.library.recents.toList()) }
+                            RecentTile(ref, !vm.playback.dataSaver) { vm.open(ref, vm.library.recents.toList(), "Recent") }
                         }
                     }
                 }

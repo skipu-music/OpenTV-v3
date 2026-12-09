@@ -35,15 +35,15 @@ import com.opentv.app.MainViewModel
 import com.opentv.app.Screen
 import com.opentv.app.data.ChannelRef
 
-/** One channel row wired to playback + favorites; [list] becomes the next/previous playlist. */
+/** One channel row wired to playback + favorites; [list] (named [title]) becomes the next/previous playlist. */
 @Composable
-fun MainViewModel.channelRow(ref: ChannelRef, list: List<ChannelRef>) {
+fun MainViewModel.channelRow(ref: ChannelRef, list: List<ChannelRef>, title: String) {
     ChannelRow(
         ref = ref,
         isPlaying = ref.id == playback.channel?.id,
         isFavorite = library.isFavorite(ref.id),
         showLogo = !playback.dataSaver,
-        onClick = { open(ref, list) },
+        onClick = { open(ref, list, title) },
         onToggleFavorite = { library.toggleFavorite(ref) },
     )
 }
@@ -75,9 +75,6 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
         }.value
     } else emptyMap()
     val categories = categoriesByChannel.values.flatten().distinct().sorted()
-
-    // Keep logos for offline use: fetch the whole list's logos into the disk cache.
-    PrefetchLogos(loaded, !vm.playback.dataSaver)
 
     var filter by remember(screen) { mutableStateOf("") }
     var category by remember(screen) { mutableStateOf<String?>(null) }
@@ -133,7 +130,7 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(shown) { ref -> vm.channelRow(ref, shown) }
+                items(shown) { ref -> vm.channelRow(ref, shown, title) }
             }
         }
     }

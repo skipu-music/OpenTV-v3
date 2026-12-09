@@ -1,6 +1,7 @@
 package com.opentv.app
 
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
@@ -28,12 +29,27 @@ class MainActivity : ComponentActivity() {
                 OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
             }
         }
+        // Started from a link to the web version ("Open by default"). Not again after a recreate.
+        if (savedInstanceState == null) handleLinkIntent(intent)
+    }
+
+    /** The app is already running (launchMode singleTask) and a link is tapped. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLinkIntent(intent)
+    }
+
+    private fun handleLinkIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        intent?.data?.let { vm.handleLink(it) }
     }
 
     /** Coming back to the app: look for a newer release (throttled to every 30 minutes). */
     override fun onStart() {
         super.onStart()
         vm.updater.check()
+        vm.updater.onAppForeground()
     }
 
     /** Pressing Home while a channel is playing shrinks it into a floating window. */

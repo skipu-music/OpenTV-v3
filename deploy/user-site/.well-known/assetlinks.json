@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.opentv.app",
+      "sha256_cert_fingerprints": [
+        "36:5D:69:6E:4B:8A:FB:94:25:AF:60:B9:DE:0D:0A:83:DD:EB:C9:14:12:A9:D6:BF:CB:ED:F7:49:2C:D3:39:B4"
+      ]
+    }
+  }
+]

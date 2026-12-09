@@ -27,6 +27,7 @@ import com.opentv.app.data.Channel
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.data.ChannelRepository
 import com.opentv.app.data.Library
+import com.opentv.app.data.LogoCache
 import com.opentv.app.data.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -104,6 +105,9 @@ class PlaybackManager(
 
     /** Channels that next/previous step through (the list the user opened the channel from). */
     var playlist by mutableStateOf<List<ChannelRef>>(emptyList()); private set
+
+    /** Name of that list ("India", "Favorites", ...), shown above the channel list in the player. */
+    var playlistTitle by mutableStateOf(""); private set
     private var sourceIndex = 0
     private var retried = false
     private var tuneJob: Job? = null
@@ -140,9 +144,12 @@ class PlaybackManager(
     }
 
     // ---- tuning ----------------------------------------------------------------------
-    /** Start [ref]. [list] becomes the next/previous playlist when non-empty. */
-    fun play(ref: ChannelRef, list: List<ChannelRef> = emptyList()) {
-        if (list.isNotEmpty()) playlist = list
+    /** Start [ref]. [list] (named [title]) becomes the next/previous playlist when non-empty. */
+    fun play(ref: ChannelRef, list: List<ChannelRef> = emptyList(), title: String? = null) {
+        if (list.isNotEmpty()) {
+            playlist = list
+            playlistTitle = title ?: ""
+        }
         if (ref.id == channel?.id && errorMessage == null) {
             player.playWhenReady = true // already tuned, just resume
             return
@@ -200,6 +207,8 @@ class PlaybackManager(
         audioOptions = emptyList()
         captionOptions = emptyList()
         library.addRecent(ch.toRef())
+        // Keep this channel's logo for offline use. Only channels that are really played are stored.
+        if (!dataSaver) LogoCache.pin(appContext, ch.logo)
         loadSource()
     }
 
