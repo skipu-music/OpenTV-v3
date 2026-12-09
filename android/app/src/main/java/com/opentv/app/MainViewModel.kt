@@ -1,0 +1,87 @@
+package com.opentv.app
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.opentv.app.data.ChannelRef
+import com.opentv.app.data.ChannelRepository
+import com.opentv.app.data.Country
+import com.opentv.app.data.Genre
+import com.opentv.app.data.Library
+import com.opentv.app.data.Prefs
+import com.opentv.app.player.PlaybackManager
+import com.opentv.app.update.UpdateManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface Screen {
+    data object Home : Screen
+    data class Country(val code: String) : Screen
+    data class Genre(val id: String) : Screen
+    data object Favorites : Screen
+    data object Recent : Screen
+    data object Player : Screen
+}
+
+/**
+ * Holds everything that must survive configuration changes: the ExoPlayer (so playback
+ * continues while browsing), the library, and a tiny navigation back stack.
+ */
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = Prefs(app)
+    val library = Library(prefs)
+    val repo = ChannelRepository(app)
+    val playback = PlaybackManager(app, prefs, library, repo, viewModelScope)
+    val updater = UpdateManager(app, prefs, viewModelScope)
+
+    /** User's theme choice; null follows the system. */
+    var darkOverride by mutableStateOf<Boolean?>(prefs.darkTheme); private set
+
+    fun setDarkTheme(dark: Boolean) {
+        darkOverride = dark
+        prefs.darkTheme = dark
+    }
+
+    val stack = mutableStateListOf<Screen>(Screen.Home)
+    val current: Screen get() = stack.last()
+
+    var countries by mutableStateOf<List<Country>>(emptyList()); private set
+    var genres by mutableStateOf<List<Genre>>(emptyList()); private set
+    var dataReady by mutableStateOf(false); private set
+    var dataLoading by mutableStateOf(true); private set
+
+    init {
+        viewModelScope.launch {
+            val present = withContext(Dispatchers.IO) { repo.hasData() }
+            if (present) {
+                countries = repo.countries()
+                genres = repo.genres()
+                dataReady = countries.isNotEmpty()
+            }
+            dataLoading = false
+        }
+    }
+
+    fun navigate(screen: Screen) {
+        if (stack.last() != screen) stack.add(screen)
+    }
+
+    fun back() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    /** Tune [ref] (using [list] for next/previous) and show the player. */
+    fun open(ref: ChannelRef, list: List<ChannelRef>) {
+        playback.play(ref, list)
+        navigate(Screen.Player)
+    }
+
+    override fun onCleared() {
+        playback.release()
+    }
+}

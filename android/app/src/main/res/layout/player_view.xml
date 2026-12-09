@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Controls are drawn in Compose; this view only renders video + captions.
+     TextureView keeps scaling/clipping (zoom, 100% mode) reliable. -->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/player_view"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:keepScreenOn="true"
+    app:resize_mode="fill"
+    app:show_buffering="never"
+    app:surface_type="texture_view"
+    app:use_controller="false" />
