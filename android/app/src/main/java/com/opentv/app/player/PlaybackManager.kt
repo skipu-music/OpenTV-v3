@@ -5,6 +5,7 @@ package com.opentv.app.player
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
@@ -13,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
@@ -103,6 +105,15 @@ class PlaybackManager(
     var dataSaver by mutableStateOf(prefs.dataSaver); private set
     var sleepMinutes by mutableIntStateOf(0); private set
 
+    /**
+     * Rewind live TV: how far back from live the viewer can go (at most two minutes, less if the stream's
+     * server keeps less history); 0 = not a live stream or too little history, so no seek bar is shown.
+     */
+    var timeShiftMs by mutableLongStateOf(0L); private set
+
+    /** How far behind live playback is right now (0 = live). */
+    var behindLiveMs by mutableLongStateOf(0L); private set
+
     /** Channels that next/previous step through (the list the user opened the channel from). */
     var playlist by mutableStateOf<List<ChannelRef>>(emptyList()); private set
 
@@ -112,12 +123,21 @@ class PlaybackManager(
     private var retried = false
     private var tuneJob: Job? = null
     private var sleepJob: Job? = null
+    private var timeShiftJob: Job? = null
+    private val liveWindow = Timeline.Window()
 
     /** True from the moment a channel is requested until the user stops playback. */
     val hasSession: Boolean get() = channel != null || isLoading || errorMessage != null
 
     init {
         applyVideoConstraints()
+        // The live window slides all the time, so refresh the rewind range twice a second.
+        timeShiftJob = scope.launch {
+            while (true) {
+                refreshTimeShift()
+                delay(TIME_SHIFT_REFRESH_MS)
+            }
+        }
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
@@ -193,6 +213,7 @@ class PlaybackManager(
         videoWidth = 0
         videoHeight = 0
         cancelSleep()
+        clearTimeShift()
     }
 
     private fun start(ch: Channel) {
@@ -218,7 +239,15 @@ class PlaybackManager(
         val item = MediaItem.Builder()
             .setUri(url)
             .apply { if (!url.contains(".mpd", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8) }
+            // No automatic speed-up to catch up with live: after the viewer rewinds, playback must stay where they put it.
+            .setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(1f)
+                    .setMaxPlaybackSpeed(1f)
+                    .build()
+            )
             .build()
+        clearTimeShift()
         player.setMediaItem(item)
         player.prepare()
         player.playWhenReady = true
@@ -265,6 +294,45 @@ class PlaybackManager(
 
     fun pause() {
         player.playWhenReady = false
+    }
+
+    // ---- rewind live TV (time shift) ----------------------------------------------------
+    /** Jump to [backMs] behind live; 0 (or close to it) goes back to live. */
+    fun seekBehindLive(backMs: Long) {
+        val livePos = liveEdgePositionMs() ?: return
+        if (TimeShift.isLive(backMs)) {
+            player.seekToDefaultPosition()
+        } else {
+            player.seekTo(TimeShift.seekPositionMs(livePos, backMs))
+        }
+        refreshTimeShift()
+    }
+
+    fun goLive() = seekBehindLive(0L)
+
+    /** Position that counts as "live" inside the current live window, or null if this is not a live stream. */
+    private fun liveEdgePositionMs(): Long? {
+        val p = player
+        val timeline = p.currentTimeline
+        if (timeline.isEmpty || !p.isCurrentMediaItemLive || p.playbackState == Player.STATE_IDLE) return null
+        timeline.getWindow(p.currentMediaItemIndex, liveWindow)
+        val pos = liveWindow.defaultPositionMs
+        return if (pos == C.TIME_UNSET) null else pos
+    }
+
+    private fun refreshTimeShift() {
+        val livePos = liveEdgePositionMs()
+        if (livePos == null) {
+            clearTimeShift()
+            return
+        }
+        timeShiftMs = TimeShift.availableBackMs(livePos)
+        behindLiveMs = TimeShift.behindMs(livePos, player.currentPosition)
+    }
+
+    private fun clearTimeShift() {
+        timeShiftMs = 0L
+        behindLiveMs = 0L
     }
 
     // ---- quality / tracks / settings ----------------------------------------------------
@@ -350,10 +418,12 @@ class PlaybackManager(
     fun release() {
         tuneJob?.cancel()
         sleepJob?.cancel()
+        timeShiftJob?.cancel()
         player.release()
     }
 
     private companion object {
         const val DATA_SAVER_MAX_HEIGHT = 480
+        const val TIME_SHIFT_REFRESH_MS = 500L
     }
 }

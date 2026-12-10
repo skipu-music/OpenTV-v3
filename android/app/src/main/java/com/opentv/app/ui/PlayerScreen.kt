@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -43,7 +44,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -67,6 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -79,23 +80,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,10 +111,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.PlaybackManager
+import com.opentv.app.player.TimeShift
 import com.opentv.app.player.VideoLayout
 import com.opentv.app.ui.theme.Accent
 import com.opentv.app.ui.theme.Glass
-import com.opentv.app.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -122,6 +128,9 @@ private const val SWIPE_CHANNEL_PX = 160f
 /** Ring around the channel that is playing in the full-screen channel strip. */
 private val PlayingGreen = Color(0xFF3DDC84)
 private val TileWidth = 84.dp
+
+/** The full-screen panels have no background; this soft shadow keeps their text readable on any picture. */
+private val OverlayShadow = Shadow(color = Color.Black.copy(alpha = 0.9f), offset = Offset(0f, 2f), blurRadius = 8f)
 
 /** State shared by the two layouts (inline and full screen), so switching between them loses nothing. */
 @Stable
@@ -255,33 +264,33 @@ private fun InlineLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit, on
     }
 }
 
-/** Landscape, immersive. Settings slide in from the right; the channels come up as a strip along the bottom. */
+/**
+ * Landscape, immersive. Settings slide in from the right; the channels come up along the bottom.
+ * Neither has a panel behind it: only icons, logos and text over the picture.
+ */
 @Composable
 private fun FullscreenLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit, onEnterPip: () -> Unit) {
-    val dark = LocalDarkTheme.current
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VideoStage(vm, ui, onBack, onEnterPip, Modifier.fillMaxSize())
 
-        // ---- settings: translucent "water glass" so the picture stays visible underneath ----
-        val panelShape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp)
+        // ---- settings ----
         AnimatedVisibility(
             visible = ui.panel == Panel.Settings,
             enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
             exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
-            Column(
-                Modifier
-                    .width(340.dp)
-                    .fillMaxHeight()
-                    .clip(panelShape)
-                    .background(Glass.water(dark))
-                    .border(1.dp, Glass.Border, panelShape)
-                    .pointerInput(Unit) { detectTapGestures { } },
-            ) {
-                Column(Modifier.safeDrawingPadding()) {
-                    PanelHeader("Settings", GlassColors) { ui.panel = Panel.None }
-                    SettingsPanel(vm, GlassColors, glass = true, onToast = { ui.hud = it })
+            ProvideTextStyle(TextStyle(shadow = OverlayShadow)) {
+                Column(
+                    Modifier
+                        .width(340.dp)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) { detectTapGestures { } },
+                ) {
+                    Column(Modifier.safeDrawingPadding()) {
+                        PanelHeader("Settings", GlassColors) { ui.panel = Panel.None }
+                        SettingsPanel(vm, GlassColors, glass = true, onToast = { ui.hud = it })
+                    }
                 }
             }
         }
@@ -315,6 +324,8 @@ private fun VideoStage(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val fullscreen = ui.fullscreen
+    // Live stream with enough history: show the rewind bar.
+    val shiftShown = pm.timeShiftMs >= TimeShift.MIN_USEFUL_MS
 
     // Volume / brightness gestures
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -481,10 +492,13 @@ private fun VideoStage(
                     visible = ui.hud == null,
                     enter = fadeIn(),
                     exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.Center),
+                    // In the small inline picture the transport moves up a little to make room for the rewind bar.
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .then(if (!fullscreen && shiftShown) Modifier.offset(y = (-14).dp) else Modifier),
                 ) {
-                    val side = if (fullscreen) 52.dp else 44.dp
-                    val middle = if (fullscreen) 68.dp else 56.dp
+                    val side = if (fullscreen) 52.dp else 40.dp
+                    val middle = if (fullscreen) 68.dp else 48.dp
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 28.dp else 20.dp),
@@ -509,44 +523,53 @@ private fun VideoStage(
                     }
                 }
 
-                // bottom bar: badges on the left, actions on the right (the scale toggle is the last, bottom-right item)
-                Row(
+                // bottom: the rewind bar (when the stream allows it), then badges on the left and actions on the
+                // right (the scale toggle is the last, bottom-right item)
+                Column(
                     Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
-                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Badge("LIVE", Accent)
-                        if (pm.videoHeight > 0) Badge("${pm.videoHeight}p", Color.White.copy(alpha = 0.7f))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (fullscreen) {
+                    if (shiftShown) TimeShiftBar(pm, ui)
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (shiftShown && !TimeShift.isLive(pm.behindLiveMs)) {
+                                Badge("GO LIVE", Color.White) { pm.goLive(); ui.poke() }
+                            } else {
+                                Badge("LIVE", Accent)
+                            }
+                            if (pm.videoHeight > 0) Badge("${pm.videoHeight}p", Color.White.copy(alpha = 0.7f))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (fullscreen) {
+                                IconButton(onClick = {
+                                    ui.panel = if (ui.panel == Panel.Channels) Panel.None else Panel.Channels
+                                    ui.poke()
+                                }) {
+                                    Icon(Icons.AutoMirrored.Filled.List, "Channels", tint = Color.White)
+                                }
+                            }
+                            IconButton(onClick = onEnterPip) {
+                                Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White)
+                            }
                             IconButton(onClick = {
-                                ui.panel = if (ui.panel == Panel.Channels) Panel.None else Panel.Channels
+                                ui.panel = Panel.None
+                                ui.fullscreen = !fullscreen
                                 ui.poke()
                             }) {
-                                Icon(Icons.AutoMirrored.Filled.List, "Channels", tint = Color.White)
+                                Icon(
+                                    if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    if (fullscreen) "Exit full screen" else "Full screen",
+                                    tint = Color.White,
+                                )
                             }
+                            ScaleToggleButton(mode = pm.scaleMode, onClick = { cycleScale() })
                         }
-                        IconButton(onClick = onEnterPip) {
-                            Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White)
-                        }
-                        IconButton(onClick = {
-                            ui.panel = Panel.None
-                            ui.fullscreen = !fullscreen
-                            ui.poke()
-                        }) {
-                            Icon(
-                                if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                if (fullscreen) "Exit full screen" else "Full screen",
-                                tint = Color.White,
-                            )
-                        }
-                        ScaleToggleButton(mode = pm.scaleMode, onClick = { cycleScale() })
                     }
                 }
             }
@@ -555,16 +578,99 @@ private fun VideoStage(
 }
 
 @Composable
-private fun Badge(text: String, color: Color) {
+private fun Badge(text: String, color: Color, onClick: (() -> Unit)? = null) {
+    val shape = RoundedCornerShape(6.dp)
     Text(
         text,
         color = color,
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
-            .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .clip(shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .background(Color.White.copy(alpha = 0.12f), shape)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
+}
+
+/**
+ * Rewind live TV: drag left to go back up to two minutes (less if the channel's server keeps less history),
+ * drag to the right end, tap LIVE or tap GO LIVE to return to live.
+ */
+@Composable
+private fun TimeShiftBar(pm: PlaybackManager, ui: PlayerUi) {
+    val available = pm.timeShiftMs
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val fraction = dragFraction ?: TimeShift.fractionOf(pm.behindLiveMs, available)
+    val back = TimeShift.backFromFraction(fraction, available)
+    val atLive = TimeShift.isLive(back)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(TimeShift.format(available), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+        SeekBar(
+            fraction = fraction,
+            onChange = { dragFraction = it; ui.poke() },
+            onFinish = {
+                dragFraction?.let { pm.seekBehindLive(TimeShift.backFromFraction(it, available)) }
+                dragFraction = null
+                ui.poke()
+            },
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+        )
+        Text(
+            if (atLive) "LIVE" else TimeShift.format(back),
+            color = if (atLive) Accent else Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { pm.goLive(); ui.poke() }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/** Thin seek bar: left end = as far back as allowed, right end = live. Tap to jump or drag. */
+@Composable
+private fun SeekBar(fraction: Float, onChange: (Float) -> Unit, onFinish: () -> Unit, modifier: Modifier = Modifier) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val thumbPx = with(LocalDensity.current) { 14.dp.toPx() }
+    val f = fraction.coerceIn(0f, 1f)
+    val change by rememberUpdatedState(onChange)
+    val finish by rememberUpdatedState(onFinish)
+    Box(
+        modifier
+            .height(32.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { pos ->
+                    change((pos.x / widthPx).coerceIn(0f, 1f))
+                    finish()
+                })
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { pos -> change((pos.x / widthPx).coerceIn(0f, 1f)) },
+                    onDragEnd = { finish() },
+                    onDragCancel = { finish() },
+                ) { pointer, _ ->
+                    pointer.consume()
+                    change((pointer.position.x / widthPx).coerceIn(0f, 1f))
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.3f)))
+        Box(Modifier.fillMaxWidth(f).height(4.dp).clip(CircleShape).background(Accent))
+        Box(
+            Modifier
+                .offset { IntOffset((f * widthPx - thumbPx / 2f).coerceIn(0f, (widthPx - thumbPx).coerceAtLeast(0f)).roundToInt(), 0) }
+                .size(14.dp)
+                .background(Accent, CircleShape),
+        )
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -665,12 +771,9 @@ private enum class StripSource { Playlist, Recent, Favorites }
 private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
     val pm = vm.playback
     val lib = vm.library
-    val dark = LocalDarkTheme.current
-    val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
     var menu by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf(StripSource.Playlist) }
-    var filter by remember { mutableStateOf("") }
 
     val playlistName = pm.playlistTitle.ifBlank { "Channels" }
     val title = if (menu) "Live TV" else when (source) {
@@ -683,127 +786,98 @@ private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
         StripSource.Recent -> lib.recents.toList()
         StripSource.Favorites -> lib.favorites.toList()
     }
-    val shown = if (filter.isBlank()) items else items.filter { it.name.contains(filter.trim(), ignoreCase = true) }
     val playingId = pm.channel?.id
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Glass.water(dark))
-            .border(1.dp, Glass.Border, shape)
-            .pointerInput(Unit) { detectTapGestures { } },
-    ) {
-        Column(Modifier.safeDrawingPadding()) {
-            // header: "<"  title  [Filter]  X
-            Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!menu) {
-                    IconButton(onClick = { menu = true; filter = "" }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to menu", tint = Glass.Text)
-                    }
-                } else {
-                    Box(Modifier.size(12.dp))
-                }
-                Text(
-                    title,
-                    Modifier.weight(1f).padding(horizontal = 4.dp),
-                    color = Glass.Text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!menu) {
-                    BasicTextField(
-                        value = filter,
-                        onValueChange = { filter = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = Glass.Text, fontSize = 14.sp),
-                        cursorBrush = SolidColor(Glass.Text),
-                        modifier = Modifier.width(170.dp),
-                        decorationBox = { inner ->
-                            Box(
-                                Modifier
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Glass.Row)
-                                    .border(1.dp, Glass.Border, RoundedCornerShape(18.dp))
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (filter.isEmpty()) Text("Filter", color = Glass.Muted, fontSize = 14.sp)
-                                inner()
-                            }
-                        },
-                    )
-                }
-                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Glass.Text) }
-            }
-
-            when {
-                menu -> LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    // No panel behind it: only the icons, logos and names over the picture.
+    ProvideTextStyle(TextStyle(shadow = OverlayShadow)) {
+        Column(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } }) {
+            Column(Modifier.safeDrawingPadding()) {
+                // header: "<"  title  X
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
-                        MenuTile(Icons.AutoMirrored.Filled.List, playlistName, pm.playlist.size) {
-                            source = StripSource.Playlist; menu = false
+                    if (!menu) {
+                        IconButton(onClick = { menu = true }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to menu", tint = Glass.Text)
                         }
+                    } else {
+                        Box(Modifier.size(12.dp))
                     }
-                    item {
-                        MenuTile(Icons.Filled.History, "Recent", lib.recents.size) {
-                            source = StripSource.Recent; menu = false
-                        }
-                    }
-                    item {
-                        MenuTile(Icons.Filled.Star, "Favorites", lib.favorites.size) {
-                            source = StripSource.Favorites; menu = false
-                        }
-                    }
+                    Text(
+                        title,
+                        Modifier.weight(1f).padding(horizontal = 4.dp),
+                        color = Glass.Text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Glass.Text) }
                 }
-                shown.isEmpty() -> Text(
-                    if (filter.isBlank()) "Nothing here yet." else "No channel matches.",
-                    Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
-                    color = Glass.Muted,
-                )
-                else -> BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    // Padding of half the free width lets any tile, even the first or last, sit in the centre.
-                    val sidePad = ((maxWidth - TileWidth) / 2).coerceAtLeast(12.dp)
-                    val state = rememberLazyListState()
-                    val playingIndex = shown.indexOfFirst { it.id == playingId }
 
-                    // The channel that is playing always comes into view, however long the list is.
-                    var placed by remember { mutableStateOf(false) }
-                    LaunchedEffect(playingIndex, shown.size) {
-                        if (playingIndex < 0) return@LaunchedEffect
-                        if (placed) {
-                            state.animateScrollToItem(playingIndex)
-                        } else {
-                            state.scrollToItem(playingIndex)
-                            placed = true
+                when {
+                    menu -> LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            MenuTile(Icons.AutoMirrored.Filled.List, playlistName, pm.playlist.size) {
+                                source = StripSource.Playlist; menu = false
+                            }
+                        }
+                        item {
+                            MenuTile(Icons.Filled.History, "Recent", lib.recents.size) {
+                                source = StripSource.Recent; menu = false
+                            }
+                        }
+                        item {
+                            MenuTile(Icons.Filled.Star, "Favorites", lib.favorites.size) {
+                                source = StripSource.Favorites; menu = false
+                            }
                         }
                     }
+                    items.isEmpty() -> Text(
+                        "Nothing here yet.",
+                        Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                        color = Glass.Muted,
+                    )
+                    else -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        // Padding of half the free width lets any tile, even the first or last, sit in the centre.
+                        val sidePad = ((maxWidth - TileWidth) / 2).coerceAtLeast(12.dp)
+                        val state = rememberLazyListState()
+                        val playingIndex = items.indexOfFirst { it.id == playingId }
 
-                    val playTitle = when (source) {
-                        StripSource.Playlist -> playlistName
-                        StripSource.Recent -> "Recent"
-                        StripSource.Favorites -> "Favorites"
-                    }
-                    LazyRow(
-                        state = state,
-                        contentPadding = PaddingValues(start = sidePad, end = sidePad, top = 6.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(shown) { ref ->
-                            StripTile(
-                                ref = ref,
-                                playing = ref.id == playingId,
-                                showLogo = !pm.dataSaver,
-                                onClick = { pm.play(ref, items, playTitle) },
-                            )
+                        // The channel that is playing always comes into view, however long the list is.
+                        var placed by remember { mutableStateOf(false) }
+                        LaunchedEffect(playingIndex, items.size) {
+                            if (playingIndex < 0) return@LaunchedEffect
+                            if (placed) {
+                                state.animateScrollToItem(playingIndex)
+                            } else {
+                                state.scrollToItem(playingIndex)
+                                placed = true
+                            }
+                        }
+
+                        val playTitle = when (source) {
+                            StripSource.Playlist -> playlistName
+                            StripSource.Recent -> "Recent"
+                            StripSource.Favorites -> "Favorites"
+                        }
+                        LazyRow(
+                            state = state,
+                            contentPadding = PaddingValues(start = sidePad, end = sidePad, top = 6.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(items) { ref ->
+                                StripTile(
+                                    ref = ref,
+                                    playing = ref.id == playingId,
+                                    showLogo = !pm.dataSaver,
+                                    onClick = { pm.play(ref, items, playTitle) },
+                                )
+                            }
                         }
                     }
                 }
@@ -864,11 +938,8 @@ private fun MenuTile(icon: ImageVector, label: String, count: Int, onClick: () -
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier.size(68.dp).background(Glass.RowOn, CircleShape).border(1.dp, Glass.Border, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, Modifier.size(30.dp), tint = Glass.Text)
+        Box(Modifier.size(68.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(38.dp), tint = Glass.Text)
         }
         Text(
             label,
