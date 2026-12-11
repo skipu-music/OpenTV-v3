@@ -15,6 +15,8 @@
 var ADMIN_KEY = 'CHANGE-ME';
 
 var SHEET_NAME = 'devices';
+// Use the explicit Sheet ID because this standalone web app is not reliably bound to the Sheet at runtime.
+var SHEET_ID = '1gtIMLNpAuBmltOMTCXOmPYIUgl3yLpAfD7FKb_bKqek';
 var HEADERS = ['id', 'model', 'android', 'appVersion', 'installedAt', 'firstSeen', 'lastSeen'];
 // Stop adding new phones beyond this (protects the Sheet if somebody floods the address).
 var MAX_DEVICES = 50000;
@@ -99,7 +101,7 @@ function list_(key) {
 // ---- helpers ---------------------------------------------------------------------------------
 
 function sheet_() {
-  var book = SpreadsheetApp.getActiveSpreadsheet();
+  var book = SpreadsheetApp.openById(SHEET_ID);
   var sheet = book.getSheetByName(SHEET_NAME);
   if (!sheet) {
     sheet = book.insertSheet(SHEET_NAME);
