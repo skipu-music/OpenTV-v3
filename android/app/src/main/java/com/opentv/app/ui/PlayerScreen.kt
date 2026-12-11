@@ -110,6 +110,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
+import com.opentv.app.player.DataUsage
+import com.opentv.app.player.OfflineNote
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.player.TimeShift
 import com.opentv.app.player.VideoLayout
@@ -469,6 +471,8 @@ private fun VideoStage(
                     )
                     val ch = pm.channel
                     if (ch != null) {
+                        // data used so far (with the controls hidden it floats in the corner instead, see below)
+                        if (pm.showDataUsage) DataUsageText(pm, withRate = fullscreen, Modifier.padding(horizontal = 4.dp))
                         val fav = lib.isFavorite(ch.id)
                         IconButton(onClick = { lib.toggleFavorite(ch.toRef()); ui.poke() }) {
                             Icon(
@@ -574,7 +578,52 @@ private fun VideoStage(
                 }
             }
         }
+
+        // ---- status pills over the picture (not while a full-screen panel is open) ----
+        if (pm.channel != null && !(fullscreen && ui.panel != Panel.None)) {
+            val insets = if (fullscreen) Modifier.safeDrawingPadding() else Modifier
+            // Data used: top-right corner, shown here only while the controls are hidden
+            // (with the controls it sits in their top bar).
+            if (pm.showDataUsage && !controlsShown) {
+                Box(Modifier.fillMaxSize().then(insets), contentAlignment = Alignment.TopEnd) {
+                    DataUsageText(pm, withRate = fullscreen, Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+            // No internet: say so, and how long the stored video will last.
+            val offlineNote = OfflineNote.message(pm.online, pm.bufferedMs)
+            if (offlineNote != null) {
+                Box(Modifier.fillMaxSize().then(insets), contentAlignment = Alignment.TopCenter) {
+                    Text(
+                        offlineNote,
+                        Modifier
+                            .padding(top = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
+}
+
+/** "37.4 MB" (fullscreen adds the speed: "37.4 MB · 2.1 Mb/s"): how much data the picture has used. */
+@Composable
+private fun DataUsageText(pm: PlaybackManager, withRate: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        DataUsage.label(pm.dataBytes, pm.dataRateBps, withRate),
+        modifier,
+        color = Color.White,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        style = TextStyle(shadow = OverlayShadow),
+    )
 }
 
 @Composable
@@ -999,34 +1048,52 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
             pm.captionOptions.forEachIndexed { i, o -> OptionRow(o.label, pm.captionsOn && o.selected, c) { pm.selectCaption(i) } }
         }
         SectionTitle("Playback", c)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Data saver (max 480p, no logos)", Modifier.weight(1f), color = c.text)
-            Switch(
-                checked = pm.dataSaver,
-                onCheckedChange = { pm.updateDataSaver(it) },
-                colors = if (glass) {
-                    SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = Glass.Accent,
-                        checkedBorderColor = Glass.Accent,
-                        uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Color.White.copy(alpha = 0.25f),
-                        uncheckedBorderColor = Color.White.copy(alpha = 0.6f),
-                    )
-                } else {
-                    SwitchDefaults.colors()
-                },
-            )
-        }
+        SwitchRow("Data saver (max 480p, no logos)", pm.dataSaver, c, glass) { pm.updateDataSaver(it) }
+        SwitchRow("Show data used on the picture", pm.showDataUsage, c, glass) { pm.updateShowDataUsage(it) }
+        SectionTitle("Smooth playback", c)
+        listOf(0 to "Off (always at live)", 30 to "30 seconds behind live", 60 to "1 minute behind live", 120 to "2 minutes behind live")
+            .forEach { (sec, label) ->
+                OptionRow(label, pm.bufferCushionSec == sec, c) { pm.updateBufferCushion(sec) }
+            }
+        Text(
+            "Plays a little behind live, so the picture keeps going for a while if the internet drops. " +
+                "How far back is possible depends on the channel.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = c.muted,
+            fontSize = 12.sp,
+        )
         SectionTitle("Sleep timer", c)
         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
             OptionRow(label, pm.sleepMinutes == m, c) {
                 pm.setSleepTimer(m) { onToast(Hud("Sleep timer ended")) }
             }
         }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, c: PanelColors, glass: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), color = c.text)
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = if (glass) {
+                SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Glass.Accent,
+                    checkedBorderColor = Glass.Accent,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.25f),
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.6f),
+                )
+            } else {
+                SwitchDefaults.colors()
+            },
+        )
     }
 }
 

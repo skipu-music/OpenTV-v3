@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import com.opentv.app.ui.AdminScreen
 import com.opentv.app.ui.ChannelListScreen
 import com.opentv.app.ui.HomeScreen
 import com.opentv.app.ui.NowPlayingBar
@@ -55,6 +56,7 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                 Box(Modifier.weight(1f)) {
                     when (screen) {
                         Screen.Home -> HomeScreen(vm)
+                        Screen.Admin -> AdminScreen(vm)
                         else -> ChannelListScreen(vm, screen)
                     }
                 }

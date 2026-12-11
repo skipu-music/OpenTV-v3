@@ -2,6 +2,7 @@ package com.opentv.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,12 +40,14 @@ import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
 import com.opentv.app.Screen
 import com.opentv.app.data.ChannelRef
+import com.opentv.app.stats.SecretTaps
 
 @Composable
 fun HomeScreen(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ChannelRef>>(emptyList()) }
+    val secretTaps = remember { SecretTaps() }
     LaunchedEffect(query) { results = vm.repo.search(query) }
 
     val q = query.trim().lowercase()
@@ -58,7 +61,12 @@ fun HomeScreen(vm: MainViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "OpenTV",
-                    Modifier.weight(1f),
+                    Modifier
+                        .weight(1f)
+                        // Seven quick taps open the owner's statistics screen (it needs the admin key to show anything).
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            if (secretTaps.tap(System.currentTimeMillis())) vm.navigate(Screen.Admin)
+                        },
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     color = cs.primary,
@@ -158,6 +166,17 @@ fun HomeScreen(vm: MainViewModel) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(c.count.toString(), color = cs.onSurfaceVariant)
+            }
+        }
+
+        if (vm.statsEnabled) {
+            item {
+                Text(
+                    "Installs are counted anonymously (phone model and Android version only).",
+                    Modifier.padding(top = 12.dp),
+                    color = cs.onSurfaceVariant,
+                    fontSize = 11.sp,
+                )
             }
         }
     }

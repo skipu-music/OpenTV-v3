@@ -31,6 +31,15 @@ object TimeShift {
 
     fun isLive(behindMs: Long): Boolean = behindMs < LIVE_SNAP_MS
 
+    /**
+     * How far behind live to play for a "smooth playback" cushion of [wantedMs] (0 = none): as much of the
+     * cushion as the stream's history allows, or 0 when it has too little for it to be worth moving.
+     */
+    fun cushionBackMs(wantedMs: Long, livePositionMs: Long): Long {
+        val available = availableBackMs(livePositionMs)
+        return if (wantedMs <= 0L || available < MIN_USEFUL_MS) 0L else wantedMs.coerceAtMost(available)
+    }
+
     /** Window position to seek to for "[backMs] behind live"; never further back than is available. */
     fun seekPositionMs(livePositionMs: Long, backMs: Long): Long =
         (livePositionMs - backMs.coerceIn(0L, availableBackMs(livePositionMs))).coerceAtLeast(0L)

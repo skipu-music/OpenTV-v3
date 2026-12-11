@@ -54,4 +54,15 @@ class TimeShiftTest {
         assertEquals("-1:05", TimeShift.format(65_000L))
         assertEquals("-2:00", TimeShift.format(120_000L))
     }
+
+    @Test fun cushionIsAsMuchAsTheStreamAllows() {
+        assertEquals(60_000L, TimeShift.cushionBackMs(60_000L, 300_000L))
+        // a 50 s window offers 42 s after the safety margin
+        assertEquals(42_000L, TimeShift.cushionBackMs(60_000L, 50_000L))
+        // too little history to be worth moving, or the cushion is switched off
+        assertEquals(0L, TimeShift.cushionBackMs(60_000L, 15_000L))
+        assertEquals(0L, TimeShift.cushionBackMs(0L, 300_000L))
+        // never more than the two-minute maximum
+        assertEquals(120_000L, TimeShift.cushionBackMs(600_000L, 900_000L))
+    }
 }

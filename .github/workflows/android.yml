@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'scripts/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'scripts/**', 'stats-url.txt', '.github/workflows/android.yml']
   pull_request:
     paths: ['android/**', 'scripts/**', '.github/workflows/android.yml']
   workflow_dispatch:
@@ -52,6 +52,8 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
+        env:
+          STATS_URL: ${{ secrets.STATS_URL }}   # optional, see README "Install statistics"
         run: ./gradlew --no-daemon assembleDebug
 
       - name: Upload APK

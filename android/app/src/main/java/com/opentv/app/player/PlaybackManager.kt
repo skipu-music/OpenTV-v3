@@ -3,6 +3,11 @@
 package com.opentv.app.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -61,18 +66,26 @@ class PlaybackManager(
         parameters = buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
     }
 
+    /** Bytes downloaded for the picture since playback was last stopped (shown on the player). */
+    val dataCounter = DataCounter()
+    private val rateMeter = RateMeter()
+
     val player: ExoPlayer = run {
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(10_000)
+        val dataSources = DefaultDataSource.Factory(appContext, http).setTransferListener(dataCounter)
+        // Keep loading until up to BUFFER_MS of video is stored (live TV can only be loaded up to the live
+        // edge, so this matters most when playing a little behind it). The byte cap protects phone memory.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)
+            .setBufferDurationsMs(BUFFER_MS, BUFFER_MS, 1_500, 3_000)
+            .setTargetBufferBytes(BUFFER_MAX_BYTES)
             .build()
         ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(appContext, http)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -105,6 +118,20 @@ class PlaybackManager(
     var dataSaver by mutableStateOf(prefs.dataSaver); private set
     var sleepMinutes by mutableIntStateOf(0); private set
 
+    /** Live data-usage readout. [dataBytes] counts the picture's traffic since playback was last stopped. */
+    var showDataUsage by mutableStateOf(prefs.showDataUsage); private set
+    var dataBytes by mutableLongStateOf(0L); private set
+    var dataRateBps by mutableLongStateOf(0L); private set
+
+    /** "Smooth playback": how many seconds behind live to play (0 = off). See [updateBufferCushion]. */
+    var bufferCushionSec by mutableIntStateOf(prefs.bufferCushionSec); private set
+
+    /** False while the phone has no network. Playback carries on from the buffer; see [bufferedMs]. */
+    var online by mutableStateOf(true); private set
+
+    /** Video already downloaded ahead of the playhead; only tracked while offline (for the countdown). */
+    var bufferedMs by mutableLongStateOf(0L); private set
+
     /**
      * Rewind live TV: how far back from live the viewer can go (at most two minutes, less if the stream's
      * server keeps less history); 0 = not a live stream or too little history, so no seek bar is shown.
@@ -126,15 +153,44 @@ class PlaybackManager(
     private var timeShiftJob: Job? = null
     private val liveWindow = Timeline.Window()
 
+    /** The cushion still has to be applied to the stream that was just loaded. */
+    private var cushionPending = false
+    private var defaultNetwork: Network? = null
+    private val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            defaultNetwork = network
+            setOnline(true)
+        }
+
+        override fun onLost(network: Network) {
+            // When the phone switches Wi-Fi <-> mobile data the old network may be reported lost after the
+            // new one is available: only the network that is currently the default counts.
+            if (network == defaultNetwork) {
+                defaultNetwork = null
+                setOnline(false)
+            }
+        }
+    }
+
     /** True from the moment a channel is requested until the user stops playback. */
     val hasSession: Boolean get() = channel != null || isLoading || errorMessage != null
 
     init {
         applyVideoConstraints()
-        // The live window slides all the time, so refresh the rewind range twice a second.
+        online = connectivity.activeNetwork != null
+        try {
+            // On the main thread, because it touches the player. Calls onAvailable at once if a network exists.
+            connectivity.registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper()))
+        } catch (e: RuntimeException) {
+            // Rare ("too many requests"): we simply never learn about network changes.
+        }
+        // The live window slides all the time, so refresh the rewind range (and the meters) twice a second.
         timeShiftJob = scope.launch {
             while (true) {
+                applyCushion() // normally done on the first timeline; this is the fallback
                 refreshTimeShift()
+                refreshMeters()
                 delay(TIME_SHIFT_REFRESH_MS)
             }
         }
@@ -156,6 +212,8 @@ class PlaybackManager(
                 videoHeight = videoSize.height
                 pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
             }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) = applyCushion()
 
             override fun onTracksChanged(tracks: Tracks) = readTracks(tracks)
 
@@ -214,6 +272,12 @@ class PlaybackManager(
         videoHeight = 0
         cancelSleep()
         clearTimeShift()
+        cushionPending = false
+        dataCounter.reset()
+        rateMeter.reset()
+        dataBytes = 0L
+        dataRateBps = 0L
+        bufferedMs = 0L
     }
 
     private fun start(ch: Channel) {
@@ -248,6 +312,7 @@ class PlaybackManager(
             )
             .build()
         clearTimeShift()
+        cushionPending = bufferCushionSec > 0
         player.setMediaItem(item)
         player.prepare()
         player.playWhenReady = true
@@ -260,6 +325,14 @@ class PlaybackManager(
             return
         }
         val ch = channel ?: return
+        if (!online && error.errorCode in IO_ERROR_CODES) {
+            // No connection: this stream is not at fault, so do not burn through the other sources or show
+            // "offline or blocked". Wait; onNetworkBack() restarts playback.
+            isLoading = true
+            isBuffering = false
+            errorMessage = null
+            return
+        }
         when {
             !retried -> { // one retry on the same source: most failures are transient
                 retried = true
@@ -316,6 +389,8 @@ class PlaybackManager(
         val timeline = p.currentTimeline
         if (timeline.isEmpty || !p.isCurrentMediaItemLive || p.playbackState == Player.STATE_IDLE) return null
         timeline.getWindow(p.currentMediaItemIndex, liveWindow)
+        // Until the playlist has been loaded the player shows a placeholder window whose numbers mean nothing.
+        if (liveWindow.isPlaceholder) return null
         val pos = liveWindow.defaultPositionMs
         return if (pos == C.TIME_UNSET) null else pos
     }
@@ -333,6 +408,58 @@ class PlaybackManager(
     private fun clearTimeShift() {
         timeShiftMs = 0L
         behindLiveMs = 0L
+    }
+
+    // ---- smooth playback: stay a little behind live, so a dropped connection does not stop the picture ----
+    /** Called when the stream's live window first becomes known: start [bufferCushionSec] behind live. */
+    private fun applyCushion() {
+        if (!cushionPending) return
+        val livePos = liveEdgePositionMs()
+        if (livePos == null) {
+            if (player.playbackState == Player.STATE_READY && !player.isCurrentMediaItemLive) cushionPending = false
+            return
+        }
+        cushionPending = false
+        val back = TimeShift.cushionBackMs(bufferCushionSec * 1000L, livePos)
+        // Done before the first picture is shown, so there is no jump; if the stream keeps too little history, it plays at live.
+        if (back > 0L) player.seekTo(TimeShift.seekPositionMs(livePos, back))
+    }
+
+    /** The viewer picked a new cushion in Settings: remember it and apply it to the current channel right away. */
+    fun updateBufferCushion(seconds: Int) {
+        bufferCushionSec = seconds
+        prefs.bufferCushionSec = seconds
+        val livePos = liveEdgePositionMs() ?: return
+        seekBehindLive(TimeShift.cushionBackMs(seconds * 1000L, livePos))
+    }
+
+    // ---- network + data usage ----------------------------------------------------------------
+    private fun setOnline(value: Boolean) {
+        if (online == value) return
+        online = value
+        if (value) onNetworkBack()
+        else bufferedMs = player.totalBufferedDuration
+    }
+
+    /** The connection is back: if the player gave up while it was gone, start it again. */
+    private fun onNetworkBack() {
+        if (channel == null || player.playerError == null) return
+        errorMessage = null
+        isLoading = true
+        retried = false
+        player.prepare()
+    }
+
+    private fun refreshMeters() {
+        val total = dataCounter.bytes
+        dataBytes = total
+        dataRateBps = rateMeter.update(total, SystemClock.elapsedRealtime())
+        bufferedMs = if (!online && channel != null) player.totalBufferedDuration else 0L
+    }
+
+    fun updateShowDataUsage(on: Boolean) {
+        showDataUsage = on
+        prefs.showDataUsage = on
     }
 
     // ---- quality / tracks / settings ----------------------------------------------------
@@ -419,11 +546,23 @@ class PlaybackManager(
         tuneJob?.cancel()
         sleepJob?.cancel()
         timeShiftJob?.cancel()
+        try {
+            connectivity.unregisterNetworkCallback(networkCallback)
+        } catch (e: RuntimeException) {
+            // never registered
+        }
         player.release()
     }
 
     private companion object {
         const val DATA_SAVER_MAX_HEIGHT = 480
         const val TIME_SHIFT_REFRESH_MS = 500L
+
+        /** Video to keep stored ahead of the playhead (live TV is limited by the live edge), capped in bytes. */
+        const val BUFFER_MS = 120_000
+        const val BUFFER_MAX_BYTES = 64 * 1024 * 1024
+
+        /** PlaybackException codes 2000..2999 are all I/O (network) problems. */
+        val IO_ERROR_CODES = PlaybackException.ERROR_CODE_IO_UNSPECIFIED..2999
     }
 }

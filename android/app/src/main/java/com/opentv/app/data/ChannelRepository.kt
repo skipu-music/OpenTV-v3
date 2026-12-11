@@ -89,8 +89,24 @@ class ChannelRepository(private val context: Context) {
                 ChannelRef(e.getString(1), e.getString(2), e.getString(0), "")
             }
         }.also { if (it.isNotEmpty()) searchIndex = it }
-        return withContext(Dispatchers.Default) {
+        val hits = withContext(Dispatchers.Default) {
             index.asSequence().filter { it.name.lowercase().contains(q) }.take(limit).toList()
+        }
+        // The search index has no logos (it would make the file much bigger): look them up now.
+        return withLogos(hits)
+    }
+
+    /**
+     * Returns [refs] with name and logo taken from the current channel data (matched by country + id).
+     * Refs that are not found, or whose data has no logo, keep what they had.
+     */
+    suspend fun withLogos(refs: List<ChannelRef>): List<ChannelRef> {
+        if (refs.isEmpty()) return refs
+        val byCc = HashMap<String, Map<String, Channel>>()
+        for (cc in refs.map { it.cc }.distinct()) byCc[cc] = channels(cc).associateBy { it.id }
+        return refs.map { ref ->
+            val fresh = byCc[ref.cc]?.get(ref.id) ?: return@map ref
+            ref.copy(name = fresh.name.ifBlank { ref.name }, logo = fresh.logo.ifBlank { ref.logo })
         }
     }
 

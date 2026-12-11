@@ -45,6 +45,21 @@ segments its own server still lists, so a channel that keeps 30 s of history let
 that keeps 5 minutes lets you use the full 2 minutes. The bar is hidden when there is less than 10 s to rewind. Pausing a live channel also works
 the same way (you fall behind live and can catch up with GO LIVE). Logic: `player/TimeShift.kt` (unit-tested), `PlaybackManager.seekBehindLive`.
 
+**Data used** – a small readout in the top-right corner of the picture (`37.4 MB`; in full screen also the speed, `37.4 MB · 2.1 Mb/s`) counts what the
+video has downloaded since playback was last stopped. It sits in the top bar while the controls are shown and floats in the corner when they are
+hidden. Switch it off in Settings -> Playback. It counts the video, audio and playlists (not the small channel logos or the update download).
+Logic: `player/DataCounter.kt` (a Media3 `TransferListener`), `player/DataUsage.kt` (text + speed, unit-tested).
+
+**Keeps playing when the internet drops ("Smooth playback")** – two parts:
+- *Bigger buffer*: the player now stores up to 2 minutes of video ahead (capped at 64 MB of phone memory), up from 30 s.
+- *Playing a little behind live*: live TV can only be downloaded up to the live edge, so storing more means playing behind it. Settings -> Smooth playback
+  picks how far (Off / 30 s / **1 min (default)** / 2 min). When a channel starts the player begins that far behind live, so the buffer is already full of
+  the next minute. **The limit is the channel's own server**: a stream that keeps only 30 s of history can offer about 20 s of cushion, one that keeps
+  5 minutes can offer the full choice. The rewind bar and GO LIVE show how far behind you are.
+- When the phone goes offline a pill says `No internet · playing from buffer · 0:45 left` and counts down; when the buffer runs out the picture waits
+  (no "offline or blocked" error and no jumping to backup streams), and playback restarts by itself when the connection returns.
+Logic: `PlaybackManager` (`applyCushion`, network callback), `player/TimeShift.cushionBackMs` and `player/OfflineNote.kt` (unit-tested).
+
 **Screen size / aspect-ratio toggle** – the button in the bottom-right corner of the player controls cycles
 **Fit to Screen → Fill / Crop → Stretch → 100% Original Size** and briefly shows the mode name in a toast
 (the play/pause buttons fade out while the toast is visible, so the text is never drawn over them).
@@ -65,15 +80,18 @@ storage, `data/LogoCache.kt`). Lists only *read* that cache, so scrolling throug
 its logo is downloaded and saved. Those logos then show with no internet (e.g. in Recent); every other logo needs a connection and falls back to the
 channel's first letter. The channel list itself is bundled in the APK; only the video streams need a connection. Data saver skips logos.
 
-**Player panels** – Settings (quality, audio, captions, data saver, sleep timer) opens on the right side in full screen with no background, just
+**Player panels** – Settings (quality, audio, captions, data saver, data readout, smooth playback, sleep timer) opens on the right side in full screen with no background, just
 text and ticks over the picture (inline it replaces the channel list below the video, in the normal theme colours).
 
 **Open links in the app** – a link to the web version (`https://skipu-music.github.io/OpenTV-v3/#/w/IN/<channel>`, `#/c/IN`, `#/g/<genre>`, `#/fav`)
 opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
 in the app without asking, see "Open web links in the app" below.
 
-Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math + unit tests), `data/` (JSON repository, prefs),
-`ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
+Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `data/` (JSON repository,
+prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
+
+**Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now
+re-read from the bundled data when the app starts (and right after a star is tapped), so their logos always match the lists.
 
 ## Publishing updates (in-app update screen)
 
@@ -105,6 +123,35 @@ An app can never bypass that. With *force* unticked the update screen waits for 
 - If the check fails (no internet, or no release published yet) the app starts normally. After a successful check the last known
   update is remembered, so a pending mandatory update still blocks the app while offline.
 - Google Play users should rely on Play's own update mechanism instead; this updater is for APKs installed outside the store.
+
+## Install statistics (how many phones, which models)
+
+The app can report each phone once a day to a tiny backend that **you** own: a Google Sheet with an Apps Script on it. Nothing is sent unless you do
+the setup below (no address = statistics off). What is sent: a random id created on the phone (not linked to any person, account or serial number, and not
+included in Android backups), the phone model, Android version, app version and the time the app was first installed. Nothing else. The home screen
+shows a one-line notice when statistics are on; mention it in your app description too.
+
+**One-time setup (about 10 minutes)**
+1. Create a new Google Sheet (any name). *Extensions -> Apps Script*.
+2. Delete the sample code, paste all of `deploy/apps-script/Code.gs`, and change `ADMIN_KEY = 'CHANGE-ME'` to a long secret of your own
+   (20+ random characters; write it down - it is never put into the app, you type it on the admin screen).
+3. *Deploy -> New deployment -> type: Web app* -> **Execute as: Me**, **Who has access: Anyone** -> Deploy -> allow the permissions
+   (Google shows an "unverified app" warning for your own script: *Advanced -> Go to ... (unsafe)* is the normal path for your own script).
+4. Copy the **Web app URL** (ends with `/exec`) and paste it on a line of its own in **`stats-url.txt`** in the repository root (or save it as a GitHub
+   secret named `STATS_URL`). Push, then run *Publish update* so the new APK contains it.
+5. Changed `Code.gs` later? *Deploy -> Manage deployments -> edit -> New version* keeps the same address.
+
+**See the numbers** – open the app, go to the home screen and tap the **OpenTV** title **7 times** quickly. Type your admin key: you get the number of
+phones and the last 7 days' activity; **Details** lists every phone with its model, Android and app version, install time and last-opened time
+(times in the phone's own time zone). "Stay signed in on this phone" keeps the key in a file that is not backed up. The Google Sheet (`devices` tab)
+holds the same rows if you prefer to read them there.
+
+Good to know:
+- A phone is counted the first time it opens a version that has statistics; it stays in the list after an uninstall (Android does not tell apps about that).
+  Phones that never update to a version with statistics are not counted.
+- The web app address is inside the APK, so anyone who digs it out can send fake records. They cannot **read** anything without `ADMIN_KEY`, and the
+  script stops adding rows after 50,000. Keep `ADMIN_KEY` secret; change it (and redeploy) if it leaks.
+- Code: `stats/` (`StatsReporter`, `StatsApi`, `StatsPolicy` unit-tested), `ui/AdminScreen.kt`, `deploy/apps-script/Code.gs`.
 
 ## Open web links in the app
 

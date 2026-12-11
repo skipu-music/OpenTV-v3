@@ -19,6 +19,20 @@ val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: (findProperty("githubRepo
 val linkHost = githubRepo.substringBefore('/').lowercase() + ".github.io"
 val linkPath = "/" + githubRepo.substringAfter('/')
 
+// ---- Install statistics (optional) ---------------------------------------------------------
+// Address of the owner's Google Apps Script web app (deploy/apps-script/Code.gs). Taken from, in order:
+// the STATS_URL environment variable (a GitHub secret), -PstatsUrl=..., or the first https:// line of
+// stats-url.txt in the repository root. Empty = statistics switched off and nothing is ever sent.
+val statsUrl: String = run {
+    val fromEnv = System.getenv("STATS_URL")?.trim().orEmpty()
+    val fromProp = (findProperty("statsUrl") as String?)?.trim().orEmpty()
+    val fromFile = rootProject.projectDir.resolve("../stats-url.txt").takeIf { it.isFile }
+        ?.readLines()?.map { it.trim() }?.firstOrNull { it.startsWith("https://") }.orEmpty()
+    val url = listOf(fromEnv, fromProp, fromFile).firstOrNull { it.isNotEmpty() }.orEmpty()
+    // Only Google Apps Script addresses, and nothing that could break out of the Java string below.
+    if (url.startsWith("https://script.google.com/") && url.none { it == '"' || it == '\\' || it.isWhitespace() }) url else ""
+}
+
 android {
     namespace = "com.opentv.app"
     compileSdk = 35
@@ -33,6 +47,7 @@ android {
         manifestPlaceholders["linkPath"] = linkPath
         buildConfigField("long", "APP_VERSION_CODE", "${appVersionCode}L")
         buildConfigField("String", "APP_VERSION_NAME", "\"$appVersionName\"")
+        buildConfigField("String", "STATS_URL", "\"$statsUrl\"")
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/$githubRepo/releases/latest/download/update.json\"")
     }
 

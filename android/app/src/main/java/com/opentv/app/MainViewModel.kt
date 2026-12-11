@@ -16,6 +16,7 @@ import com.opentv.app.data.Genre
 import com.opentv.app.data.Library
 import com.opentv.app.data.Prefs
 import com.opentv.app.player.PlaybackManager
+import com.opentv.app.stats.StatsReporter
 import com.opentv.app.update.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,6 +29,9 @@ sealed interface Screen {
     data object Favorites : Screen
     data object Recent : Screen
     data object Player : Screen
+
+    /** Hidden: the owner's install statistics (seven taps on the title of the home screen). */
+    data object Admin : Screen
 }
 
 /**
@@ -36,10 +40,17 @@ sealed interface Screen {
  */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs(app)
-    val library = Library(prefs)
     val repo = ChannelRepository(app)
+    val library = Library(prefs, repo, viewModelScope)
     val playback = PlaybackManager(app, prefs, library, repo, viewModelScope)
     val updater = UpdateManager(app, prefs, viewModelScope)
+    private val stats = StatsReporter(app, prefs)
+
+    /** True when this build has an address for the install statistics (see README). */
+    val statsEnabled: Boolean get() = stats.enabled
+
+    fun savedAdminKey(): String? = prefs.adminKey
+    fun saveAdminKey(key: String?) { prefs.adminKey = key }
 
     /** User's theme choice; null follows the system. */
     var darkOverride by mutableStateOf<Boolean?>(prefs.darkTheme); private set
@@ -58,6 +69,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var dataLoading by mutableStateOf(true); private set
 
     init {
+        // Anonymous install statistics: at most once a day, silently, and only if the owner set them up.
+        viewModelScope.launch { stats.reportIfDue() }
         viewModelScope.launch {
             val present = withContext(Dispatchers.IO) { repo.hasData() }
             if (present) {
@@ -66,6 +79,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 dataReady = countries.isNotEmpty()
             }
             dataLoading = false
+            // Favorites saved earlier (e.g. from search results) may have no logo: fill them in.
+            if (dataReady) library.refresh()
         }
     }
 

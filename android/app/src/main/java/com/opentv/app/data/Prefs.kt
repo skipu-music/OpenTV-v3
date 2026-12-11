@@ -4,10 +4,14 @@ import android.content.Context
 import com.opentv.app.player.ScaleMode
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 /** Thin SharedPreferences wrapper. Everything the user chose survives restarts. */
 class Prefs(context: Context) {
-    private val sp = context.applicationContext.getSharedPreferences("opentv", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val sp = appContext.getSharedPreferences("opentv", Context.MODE_PRIVATE)
 
     var scaleMode: ScaleMode
         get() = ScaleMode.fromId(sp.getString(K_SCALE, null))
@@ -16,6 +20,44 @@ class Prefs(context: Context) {
     var dataSaver: Boolean
         get() = sp.getBoolean(K_DATA_SAVER, false)
         set(value) = sp.edit().putBoolean(K_DATA_SAVER, value).apply()
+
+    /** Show the live data-usage readout on the player. */
+    var showDataUsage: Boolean
+        get() = sp.getBoolean(K_SHOW_DATA, true)
+        set(value) = sp.edit().putBoolean(K_SHOW_DATA, value).apply()
+
+    /**
+     * "Smooth playback" cushion in seconds: how far behind live the player stays (as far as the stream's
+     * own history allows), so a short loss of internet does not stop the picture. 0 = play at live.
+     */
+    var bufferCushionSec: Int
+        get() = sp.getInt(K_CUSHION, DEFAULT_CUSHION_SEC)
+        set(value) = sp.edit().putInt(K_CUSHION, value).apply()
+
+    /**
+     * Random id of this installation (not linked to the person, the phone's serial number or any account),
+     * created on first use. Kept in a file that Android does not copy into backups, so a phone that restores
+     * a backup gets its own id instead of sharing the old phone's.
+     */
+    val installId: String
+        get() {
+            val file = File(appContext.noBackupFilesDir, "install_id")
+            readLine(file)?.takeIf { it.length >= 32 }?.let { return it }
+            return UUID.randomUUID().toString().also { writeLine(file, it) }
+        }
+
+    /** Wall-clock time of the last successful install-statistics report (0 = never). */
+    var lastStatsReport: Long
+        get() = sp.getLong(K_STATS_AT, 0L)
+        set(value) = sp.edit().putLong(K_STATS_AT, value).apply()
+
+    /** The owner's admin key, kept only if they chose to stay signed in on the admin screen (never backed up). */
+    var adminKey: String?
+        get() = readLine(File(appContext.noBackupFilesDir, "admin_key"))?.takeIf { it.isNotEmpty() }
+        set(value) {
+            val file = File(appContext.noBackupFilesDir, "admin_key")
+            if (value.isNullOrEmpty()) file.delete() else writeLine(file, value)
+        }
 
     /** Max video height in px; 0 = automatic. */
     var qualityCap: Int
@@ -44,6 +86,20 @@ class Prefs(context: Context) {
         get() = readRefs(K_RECENTS)
         set(value) = writeRefs(K_RECENTS, value)
 
+    private fun readLine(file: File): String? = try {
+        if (file.isFile) file.readText().trim() else null
+    } catch (e: IOException) {
+        null
+    }
+
+    private fun writeLine(file: File, text: String) {
+        try {
+            file.writeText(text)
+        } catch (e: IOException) {
+            // not fatal: the value is simply created again next time
+        }
+    }
+
     private fun readRefs(key: String): List<ChannelRef> = try {
         val arr = JSONArray(sp.getString(key, "[]"))
         (0 until arr.length()).map { i ->
@@ -62,13 +118,18 @@ class Prefs(context: Context) {
         sp.edit().putString(key, arr.toString()).apply()
     }
 
-    private companion object {
-        const val K_SCALE = "scale_mode"
-        const val K_DATA_SAVER = "data_saver"
-        const val K_QUALITY = "quality_cap"
-        const val K_THEME = "dark_theme"
-        const val K_UPDATE = "update_json"
-        const val K_FAVORITES = "favorites"
-        const val K_RECENTS = "recents"
+    companion object {
+        const val DEFAULT_CUSHION_SEC = 60
+
+        private const val K_SHOW_DATA = "show_data_usage"
+        private const val K_CUSHION = "buffer_cushion_sec"
+        private const val K_STATS_AT = "stats_reported_at"
+        private const val K_SCALE = "scale_mode"
+        private const val K_DATA_SAVER = "data_saver"
+        private const val K_QUALITY = "quality_cap"
+        private const val K_THEME = "dark_theme"
+        private const val K_UPDATE = "update_json"
+        private const val K_FAVORITES = "favorites"
+        private const val K_RECENTS = "recents"
     }
 }
