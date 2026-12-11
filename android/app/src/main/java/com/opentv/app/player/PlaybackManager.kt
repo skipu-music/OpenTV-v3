@@ -127,7 +127,7 @@ class PlaybackManager(
     var bufferCushionSec by mutableIntStateOf(prefs.bufferCushionSec); private set
 
     /** False while the phone has no network. Playback carries on from the buffer; see [bufferedMs]. */
-    var online by mutableStateOf(true); private set
+    var isOnline by mutableStateOf(true); private set
 
     /** Video already downloaded ahead of the playhead; only tracked while offline (for the countdown). */
     var bufferedMs by mutableLongStateOf(0L); private set
@@ -178,7 +178,7 @@ class PlaybackManager(
 
     init {
         applyVideoConstraints()
-        online = connectivity.activeNetwork != null
+        isOnline = connectivity.activeNetwork != null
         try {
             // On the main thread, because it touches the player. Calls onAvailable at once if a network exists.
             connectivity.registerDefaultNetworkCallback(networkCallback, Handler(Looper.getMainLooper()))
@@ -325,7 +325,7 @@ class PlaybackManager(
             return
         }
         val ch = channel ?: return
-        if (!online && error.errorCode in IO_ERROR_CODES) {
+        if (!isOnline && error.errorCode in IO_ERROR_CODES) {
             // No connection: this stream is not at fault, so do not burn through the other sources or show
             // "offline or blocked". Wait; onNetworkBack() restarts playback.
             isLoading = true
@@ -435,8 +435,8 @@ class PlaybackManager(
 
     // ---- network + data usage ----------------------------------------------------------------
     private fun setOnline(value: Boolean) {
-        if (online == value) return
-        online = value
+        if (isOnline == value) return
+        isOnline = value
         if (value) onNetworkBack()
         else bufferedMs = player.totalBufferedDuration
     }
@@ -454,7 +454,7 @@ class PlaybackManager(
         val total = dataCounter.bytes
         dataBytes = total
         dataRateBps = rateMeter.update(total, SystemClock.elapsedRealtime())
-        bufferedMs = if (!online && channel != null) player.totalBufferedDuration else 0L
+        bufferedMs = if (!isOnline && channel != null) player.totalBufferedDuration else 0L
     }
 
     fun updateShowDataUsage(on: Boolean) {

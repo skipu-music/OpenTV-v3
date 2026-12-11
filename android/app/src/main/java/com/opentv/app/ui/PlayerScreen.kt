@@ -590,7 +590,7 @@ private fun VideoStage(
                 }
             }
             // No internet: say so, and how long the stored video will last.
-            val offlineNote = OfflineNote.message(pm.online, pm.bufferedMs)
+            val offlineNote = OfflineNote.message(pm.isOnline, pm.bufferedMs)
             if (offlineNote != null) {
                 Box(Modifier.fillMaxSize().then(insets), contentAlignment = Alignment.TopCenter) {
                     Text(
