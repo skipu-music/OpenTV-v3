@@ -160,7 +160,7 @@ class PlaybackManager(
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             defaultNetwork = network
-            setOnline(true)
+            updateOnline(true)
         }
 
         override fun onLost(network: Network) {
@@ -168,7 +168,7 @@ class PlaybackManager(
             // new one is available: only the network that is currently the default counts.
             if (network == defaultNetwork) {
                 defaultNetwork = null
-                setOnline(false)
+                updateOnline(false)
             }
         }
     }
@@ -434,7 +434,7 @@ class PlaybackManager(
     }
 
     // ---- network + data usage ----------------------------------------------------------------
-    private fun setOnline(value: Boolean) {
+    private fun updateOnline(value: Boolean) {
         if (isOnline == value) return
         isOnline = value
         if (value) onNetworkBack()
