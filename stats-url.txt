@@ -2,3 +2,4 @@
 # Paste the address of your Google Apps Script web app below, on a line of its own, e.g.
 # https://script.google.com/macros/s/AKfycb.../exec
 # Leave this file without such a line to switch the statistics off.
+https://script.google.com/macros/s/AKfycbxtRl1fOPCbnabpeMoeqVFChNB5mPQKZtcHMrEORNm9w7YNaLYiIFRyI3udkK17QerO/exec
