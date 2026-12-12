@@ -50,6 +50,14 @@ video has downloaded since playback was last stopped. It sits in the top bar whi
 hidden. Switch it off in Settings -> Playback. It counts the video, audio and playlists (not the small channel logos or the update download).
 Logic: `player/DataCounter.kt` (a Media3 `TransferListener`), `player/DataUsage.kt` (text + speed, unit-tested).
 
+**Clap to change channel** – Settings -> Clap control. **Two claps = next channel, three claps = previous** (the same list as swiping), with a short
+toast ("Clap: next channel"). One clap, or four or more (applause on the TV), does nothing, so false triggers stay rare. The switch is **off by default**;
+turning it on asks for the microphone permission. The microphone is open only while the app is on screen and a channel plays (also in the small
+picture-in-picture window), and it only measures how *loud* each 20 ms of sound is: nothing is recorded, stored or sent. Three sensitivity levels
+(low = firm claps, medium, high = soft claps) let you tune it. Limits: it works best with headphones, because loud sound coming from the phone's own
+speaker can look like claps; and the settle time is about two thirds of a second after the last clap.
+Logic: `player/ClapDetector.kt` (pure, unit-tested), `ClapListener.kt` (microphone), `ClapController.kt` (setting + permission), wiring in `MainViewModel`.
+
 **Keeps playing when the internet drops ("Smooth playback")** – two parts:
 - *Bigger buffer*: the player now stores up to 2 minutes of video ahead (capped at 64 MB of phone memory), up from 30 s.
 - *Playing a little behind live*: live TV can only be downloaded up to the live edge, so storing more means playing behind it. Settings -> Smooth playback
@@ -143,7 +151,10 @@ shows a one-line notice when statistics are on; mention it in your app descripti
 
 **See the numbers** – open the app, go to the home screen and tap the **OpenTV** title **7 times** quickly. Type your admin key: you get the number of
 phones and the last 7 days' activity; **Details** lists every phone with its model, Android and app version, install time and last-opened time
-(times in the phone's own time zone). "Stay signed in on this phone" keeps the key in a file that is not backed up. The Google Sheet (`devices` tab)
+(times in the phone's own time zone). You type the key **once**: "Stay signed in on this phone" is on by default, so the key is remembered (in a file that is not backed up, and it survives app
+updates) and the numbers load as soon as the screen opens. It is forgotten only if the server says the key is wrong or you untick the box.
+The key is deliberately **not** built into the app or this repository: every installed APK can be unpacked, so a key inside it would let anyone who
+finds the hidden screen read all users' phone lists. The Google Sheet (`devices` tab)
 holds the same rows if you prefer to read them there.
 
 Good to know:

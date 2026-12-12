@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.time.Instant
 
 /**
@@ -96,8 +97,10 @@ object StatsAdmin {
             AdminResult.Ok(AdminData(reply.optInt("count", rows.size), reply.optInt("active7d", 0), rows))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IOException) {
+            AdminResult.Failed("Could not read the statistics server (" + (e.message ?: e.javaClass.simpleName) + "). Check the internet connection.")
         } catch (e: Exception) {
-            AdminResult.Failed("Could not reach the statistics server. Check the internet connection.")
+            AdminResult.Failed("Unexpected problem: " + e.javaClass.simpleName + " " + (e.message ?: ""))
         }
     }
 }

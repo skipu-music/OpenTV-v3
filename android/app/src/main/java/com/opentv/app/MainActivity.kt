@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         vm.updater.check()
         vm.updater.onAppForeground()
+        vm.onAppVisibleChanged(true)
     }
 
     /** Pressing Home while a channel is playing shrinks it into a floating window. */
@@ -84,6 +85,7 @@ class MainActivity : ComponentActivity() {
     /** No background playback service: stop the stream when the app leaves the screen (also when PiP is closed). */
     override fun onStop() {
         super.onStop()
+        vm.onAppVisibleChanged(false)
         vm.playback.pause()
     }
 }

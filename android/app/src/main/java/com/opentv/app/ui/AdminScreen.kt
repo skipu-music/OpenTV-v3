@@ -58,7 +58,8 @@ fun AdminScreen(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     val enabled = vm.statsEnabled
     var key by remember { mutableStateOf(vm.savedAdminKey().orEmpty()) }
-    var stay by remember { mutableStateOf(vm.savedAdminKey() != null) }
+    // On by default: the key is typed once and then remembered on this phone (see below).
+    var stay by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<AdminResult?>(null) }
     var loading by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
@@ -72,8 +73,10 @@ fun AdminScreen(vm: MainViewModel) {
             val r = StatsAdmin.load(k)
             result = r
             loading = false
-            // Keep the key on this phone only if asked to and only while it works.
-            vm.saveAdminKey(if (r is AdminResult.Ok && stay) k else null)
+            // Remember the key on this phone (in a file that is not backed up), so it is typed only once - also
+            // across app updates. Forget it only if the server says it is wrong, or if "Stay signed in" is off:
+            // a failed connection says nothing about the key.
+            vm.saveAdminKey(if (r is AdminResult.WrongKey || !stay) null else k)
         }
     }
     LaunchedEffect(Unit) { if (key.isNotBlank()) load() }

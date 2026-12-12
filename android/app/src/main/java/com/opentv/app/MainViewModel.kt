@@ -15,10 +15,14 @@ import com.opentv.app.data.DeepLink
 import com.opentv.app.data.Genre
 import com.opentv.app.data.Library
 import com.opentv.app.data.Prefs
+import com.opentv.app.player.ClapAction
+import com.opentv.app.player.ClapController
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.stats.StatsReporter
 import com.opentv.app.update.UpdateManager
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -46,6 +50,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val updater = UpdateManager(app, prefs, viewModelScope)
     private val stats = StatsReporter(app, prefs)
 
+    /** Clap to change channel: two claps = next channel, three = previous (same list as swiping). */
+    val clap = ClapController(app, prefs, viewModelScope) { action ->
+        playback.step(if (action == ClapAction.NEXT_CHANNEL) 1 else -1)
+    }
+
+    /** True while the app is on screen (between onStart and onStop); the microphone is used only then. */
+    var appVisible by mutableStateOf(false); private set
+
+    fun onAppVisibleChanged(visible: Boolean) {
+        appVisible = visible
+    }
+
     /** True when this build has an address for the install statistics (see README). */
     val statsEnabled: Boolean get() = stats.enabled
 
@@ -69,6 +85,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var dataLoading by mutableStateOf(true); private set
 
     init {
+        // Listen for claps only while the switch is on, the app is on screen and a channel is playing.
+        viewModelScope.launch {
+            snapshotFlow { clap.enabled && appVisible && playback.channel != null && playback.errorMessage == null }
+                .distinctUntilChanged()
+                .collect { clap.sync(it) }
+        }
         // Anonymous install statistics: at most once a day, silently, and only if the owner set them up.
         viewModelScope.launch { stats.reportIfDue() }
         viewModelScope.launch {
@@ -128,6 +150,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        clap.release()
         updater.release()
         playback.release()
     }

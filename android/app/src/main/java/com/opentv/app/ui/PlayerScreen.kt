@@ -1,10 +1,13 @@
 package com.opentv.app.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -78,6 +81,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -110,6 +114,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
+import com.opentv.app.player.ClapAction
 import com.opentv.app.player.DataUsage
 import com.opentv.app.player.OfflineNote
 import com.opentv.app.player.PlaybackManager
@@ -215,6 +220,17 @@ fun PlayerScreen(
         if (ui.hud != null) {
             delay(HUD_TIMEOUT_MS)
             ui.hud = null
+        }
+    }
+    // Clap control: MainViewModel changes the channel; here we only flash what happened.
+    var clapsSeen by remember { mutableIntStateOf(vm.clap.actionCount) }
+    LaunchedEffect(vm.clap.actionCount) {
+        if (vm.clap.actionCount == clapsSeen) return@LaunchedEffect
+        clapsSeen = vm.clap.actionCount
+        when (vm.clap.lastAction) {
+            ClapAction.NEXT_CHANNEL -> ui.hud = Hud("Clap: next channel")
+            ClapAction.PREVIOUS_CHANNEL -> ui.hud = Hud("Clap: previous channel")
+            null -> Unit
         }
     }
 
@@ -1062,6 +1078,34 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
             color = c.muted,
             fontSize = 12.sp,
         )
+        SectionTitle("Clap control", c)
+        val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) vm.clap.updateEnabled(true) else onToast(Hud("Allow the microphone to use clap control"))
+        }
+        SwitchRow("Clap to change channel", vm.clap.enabled, c, glass) { on ->
+            when {
+                !on -> vm.clap.updateEnabled(false)
+                vm.clap.hasPermission() -> vm.clap.updateEnabled(true)
+                else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        if (vm.clap.enabled) {
+            listOf(0 to "Low sensitivity (firm claps)", 1 to "Medium sensitivity", 2 to "High sensitivity (soft claps)")
+                .forEach { (level, label) ->
+                    OptionRow(label, vm.clap.sensitivity == level, c) { vm.clap.updateSensitivity(level) }
+                }
+        }
+        Text(
+            "Clap twice for the next channel, three times for the previous one. The microphone only measures how loud " +
+                "it is while a channel plays: nothing is recorded or sent. Works best with headphones; loud sound from the " +
+                "phone's own speaker (or applause on TV) can trigger it by mistake.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = c.muted,
+            fontSize = 12.sp,
+        )
+        vm.clap.problem?.let { problem ->
+            Text(problem, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Color(0xFFFFB4AB), fontSize = 12.sp)
+        }
         SectionTitle("Sleep timer", c)
         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
             OptionRow(label, pm.sleepMinutes == m, c) {

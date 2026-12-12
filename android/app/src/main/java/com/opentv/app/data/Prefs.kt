@@ -26,6 +26,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_SHOW_DATA, true)
         set(value) = sp.edit().putBoolean(K_SHOW_DATA, value).apply()
 
+    /** "Clap to change channel" switch (off until the viewer turns it on and allows the microphone). */
+    var clapToChange: Boolean
+        get() = sp.getBoolean(K_CLAP, false)
+        set(value) = sp.edit().putBoolean(K_CLAP, value).apply()
+
+    /** How easily claps are picked up: 0 = low, 1 = medium, 2 = high. */
+    var clapSensitivity: Int
+        get() = sp.getInt(K_CLAP_SENS, 1).coerceIn(0, 2)
+        set(value) = sp.edit().putInt(K_CLAP_SENS, value).apply()
+
     /**
      * "Smooth playback" cushion in seconds: how far behind live the player stays (as far as the stream's
      * own history allows), so a short loss of internet does not stop the picture. 0 = play at live.
@@ -122,6 +132,8 @@ class Prefs(context: Context) {
         const val DEFAULT_CUSHION_SEC = 60
 
         private const val K_SHOW_DATA = "show_data_usage"
+        private const val K_CLAP = "clap_to_change"
+        private const val K_CLAP_SENS = "clap_sensitivity"
         private const val K_CUSHION = "buffer_cushion_sec"
         private const val K_STATS_AT = "stats_reported_at"
         private const val K_SCALE = "scale_mode"
