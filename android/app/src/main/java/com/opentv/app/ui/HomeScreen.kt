@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +117,17 @@ fun HomeScreen(vm: MainViewModel) {
                         vm.navigate(Screen.Recent)
                     }
                 }
+            }
+            item {
+                // Saved recordings; the dot is red while a channel is being recorded.
+                val recording = vm.recorder.current != null
+                ShortcutCard(
+                    if (recording) "Recordings · recording now" else "Recordings",
+                    vm.recorder.recordings.count { it.bytes > 0L },
+                    Icons.Filled.FiberManualRecord,
+                    Modifier.fillMaxWidth(),
+                    iconTint = if (recording) Color(0xFFFF4D4D) else null,
+                ) { vm.navigate(Screen.Recordings) }
             }
             if (vm.library.recents.isNotEmpty()) {
                 item { Header("Continue watching") }
@@ -200,6 +213,7 @@ private fun ShortcutCard(
     count: Int,
     icon: ImageVector,
     modifier: Modifier,
+    iconTint: Color? = null,
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -210,7 +224,7 @@ private fun ShortcutCard(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = cs.primary)
+        Icon(icon, null, tint = iconTint ?: cs.primary)
         Column(Modifier.padding(start = 10.dp)) {
             Text(
                 label,

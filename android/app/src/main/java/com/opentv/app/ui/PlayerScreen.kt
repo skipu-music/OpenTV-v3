@@ -8,6 +8,11 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +58,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
@@ -62,6 +68,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
@@ -120,6 +127,9 @@ import com.opentv.app.player.OfflineNote
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.player.TimeShift
 import com.opentv.app.player.VideoLayout
+import com.opentv.app.record.RecordQuality
+import com.opentv.app.record.RecordingFormat
+import com.opentv.app.record.RecordingManager
 import com.opentv.app.ui.theme.Accent
 import com.opentv.app.ui.theme.Glass
 import kotlinx.coroutines.delay
@@ -131,6 +141,9 @@ private enum class Panel { None, Settings, Channels }
 private const val CONTROLS_TIMEOUT_MS = 3500L
 private const val HUD_TIMEOUT_MS = 1300L
 private const val SWIPE_CHANNEL_PX = 160f
+
+/** Red of the record button and the "REC" dot. */
+private val RecordRed = Color(0xFFFF4D4D)
 
 /** Ring around the channel that is playing in the full-screen channel strip. */
 private val PlayingGreen = Color(0xFF3DDC84)
@@ -217,10 +230,16 @@ fun PlayerScreen(
     }
     // Auto-dismiss the toast.
     LaunchedEffect(ui.hud?.id) {
-        if (ui.hud != null) {
-            delay(HUD_TIMEOUT_MS)
+        val hud = ui.hud
+        if (hud != null) {
+            delay(maxOf(HUD_TIMEOUT_MS, hud.holdMs))
             ui.hud = null
         }
+    }
+    // What happened to a recording ("Recording saved", "... storage is almost full"): said once, whichever screen it ends on.
+    LaunchedEffect(vm.recorder.notice, inPip) {
+        // (In the floating window nothing but the picture is drawn: keep the message for when the app is back.)
+        if (!inPip) vm.recorder.consumeNotice()?.let { ui.hud = Hud(it, holdMs = 3500L) }
     }
     // Clap control: MainViewModel changes the channel; here we only flash what happened.
     var clapsSeen by remember { mutableIntStateOf(vm.clap.actionCount) }
@@ -360,6 +379,38 @@ private fun VideoStage(
             mode = mode,
         )
         ui.poke()
+    }
+
+    // ---- record: saves the stream itself (not the screen), whatever way the picture is shown ----
+    val recorder = vm.recorder
+    var pendingRecord by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        // Recording works with or without the notification, so it starts whatever the answer was.
+        pendingRecord?.invoke()
+        pendingRecord = null
+    }
+    fun toggleRecord() {
+        val ch = pm.channel ?: return
+        if (recorder.isRecording(ch.id)) {
+            recorder.stop()
+            ui.poke()
+            return
+        }
+        val url = pm.currentStreamUrl ?: return
+        val height = pm.videoHeight
+        val behind = pm.behindLiveMs
+        val begin = {
+            recorder.start(ch, url, height, behind)
+            ui.hud = Hud("Recording started", "Find it under Recordings on the home screen", holdMs = 2600L)
+            ui.poke()
+        }
+        if (recorder.shouldAskNotificationPermission()) {
+            recorder.markNotificationPermissionAsked()
+            pendingRecord = begin
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            begin()
+        }
     }
 
     Box(modifier.background(Color.Black).clipToBounds()) {
@@ -563,7 +614,9 @@ private fun VideoStage(
                             } else {
                                 Badge("LIVE", Accent)
                             }
-                            if (pm.videoHeight > 0) Badge("${pm.videoHeight}p", Color.White.copy(alpha = 0.7f))
+                            // (the small inline picture is narrow: with GO LIVE showing, the quality badge makes way for the buttons)
+                            val crowded = !fullscreen && shiftShown && !TimeShift.isLive(pm.behindLiveMs)
+                            if (pm.videoHeight > 0 && !crowded) Badge("${pm.videoHeight}p", Color.White.copy(alpha = 0.7f))
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (fullscreen) {
@@ -573,6 +626,9 @@ private fun VideoStage(
                                 }) {
                                     Icon(Icons.AutoMirrored.Filled.List, "Channels", tint = Color.White)
                                 }
+                            }
+                            if (pm.channel != null) {
+                                RecordButton(active = recorder.isRecording(pm.channel?.id ?: ""), onClick = { toggleRecord() })
                             }
                             IconButton(onClick = onEnterPip) {
                                 Icon(Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White)
@@ -592,6 +648,16 @@ private fun VideoStage(
                         }
                     }
                 }
+            }
+        }
+
+        // ---- recording: a small "REC" pill under the top bar (also when the controls are hidden) ----
+        if (recorder.current != null && !(fullscreen && ui.panel != Panel.None)) {
+            Box(
+                Modifier.fillMaxSize().then(if (fullscreen) Modifier.safeDrawingPadding() else Modifier),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                RecPill(recorder, pm.channel?.id, Modifier.padding(start = 12.dp, top = if (controlsShown) 50.dp else 8.dp))
             }
         }
 
@@ -625,6 +691,53 @@ private fun VideoStage(
                 }
             }
         }
+    }
+}
+
+/** Red dot = start recording; red square = stop (the channel being watched is being recorded). */
+@Composable
+private fun RecordButton(active: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        if (active) {
+            Box(Modifier.size(26.dp).background(RecordRed, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(17.dp), Color.White)
+            }
+        } else {
+            Icon(Icons.Filled.FiberManualRecord, "Record", tint = RecordRed)
+        }
+    }
+}
+
+/** "● REC 1:25 · 12.4 MB" (adds the channel's name when it is not the one on screen). */
+@Composable
+private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modifier: Modifier = Modifier) {
+    val live = recorder.current ?: return
+    val blink = rememberInfiniteTransition(label = "rec")
+    val dotAlpha by blink.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+        label = "recDot",
+    )
+    val elsewhere = live.channelId != watchedChannelId
+    Row(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = 0.65f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(RecordRed.copy(alpha = dotAlpha), CircleShape))
+        Text(
+            "REC " + RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes) +
+                if (elsewhere) " · ${live.channelName}" else "",
+            Modifier.padding(start = 6.dp),
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -699,7 +812,7 @@ private fun TimeShiftBar(pm: PlaybackManager, ui: PlayerUi) {
 
 /** Thin seek bar: left end = as far back as allowed, right end = live. Tap to jump or drag. */
 @Composable
-private fun SeekBar(fraction: Float, onChange: (Float) -> Unit, onFinish: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SeekBar(fraction: Float, onChange: (Float) -> Unit, onFinish: () -> Unit, modifier: Modifier = Modifier) {
     var widthPx by remember { mutableFloatStateOf(1f) }
     val thumbPx = with(LocalDensity.current) { 14.dp.toPx() }
     val f = fraction.coerceIn(0f, 1f)
@@ -1106,6 +1219,22 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
         vm.clap.problem?.let { problem ->
             Text(problem, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Color(0xFFFFB4AB), fontSize = 12.sp)
         }
+        SectionTitle("Recording", c)
+        listOf(
+            RecordQuality.SAME_AS_PLAYING to "Same quality as the picture",
+            RecordQuality.BEST to "Best available",
+            RecordQuality.DATA_SAVER to "Data saver (max 480p)",
+        ).forEach { (q, label) ->
+            OptionRow(label, vm.recorder.quality == q, c) { vm.recorder.updateQuality(q) }
+        }
+        Text(
+            "The red button saves the channel inside the app (not a screen recording): it keeps going in the background " +
+                "and shows the same clean picture however you watched. It downloads its own copy, so it uses extra data " +
+                "and storage while you watch. Delete recordings from the Recordings list on the home screen.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = c.muted,
+            fontSize = 12.sp,
+        )
         SectionTitle("Sleep timer", c)
         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
             OptionRow(label, pm.sleepMinutes == m, c) {

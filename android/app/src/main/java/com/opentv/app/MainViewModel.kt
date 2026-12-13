@@ -18,6 +18,8 @@ import com.opentv.app.data.Prefs
 import com.opentv.app.player.ClapAction
 import com.opentv.app.player.ClapController
 import com.opentv.app.player.PlaybackManager
+import com.opentv.app.record.Recording
+import com.opentv.app.record.RecordingManager
 import com.opentv.app.stats.StatsReporter
 import com.opentv.app.update.UpdateManager
 import androidx.compose.runtime.snapshotFlow
@@ -36,6 +38,12 @@ sealed interface Screen {
 
     /** Hidden: the owner's install statistics (seven taps on the title of the home screen). */
     data object Admin : Screen
+
+    /** The saved recordings. */
+    data object Recordings : Screen
+
+    /** Full-screen player for one saved recording (nothing but the picture and its controls). */
+    data object RecordingPlayer : Screen
 }
 
 /**
@@ -49,6 +57,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val playback = PlaybackManager(app, prefs, library, repo, viewModelScope)
     val updater = UpdateManager(app, prefs, viewModelScope)
     private val stats = StatsReporter(app, prefs)
+
+    /** Recording lives in the application (see OpenTvApplication) so it carries on when the app is closed. */
+    val recorder: RecordingManager = (app as OpenTvApplication).recorder
 
     /** Clap to change channel: two claps = next channel, three = previous (same list as swiping). */
     val clap = ClapController(app, prefs, viewModelScope) { action ->
@@ -91,6 +102,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged()
                 .collect { clap.sync(it) }
         }
+        recorder.refresh()
         // Anonymous install statistics: at most once a day, silently, and only if the owner set them up.
         viewModelScope.launch { stats.reportIfDue() }
         viewModelScope.launch {
@@ -118,6 +130,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun open(ref: ChannelRef, list: List<ChannelRef>, title: String? = null) {
         playback.play(ref, list, title)
         navigate(Screen.Player)
+    }
+
+    /** Play the saved [rec] on the clean full-screen recording player. */
+    fun openRecording(rec: Recording) {
+        playback.playRecording(rec)
+        navigate(Screen.RecordingPlayer)
+    }
+
+    /** Leave the recording player: the recording stops playing and the previous screen comes back. */
+    fun closeRecording() {
+        playback.stop()
+        back()
     }
 
     /** Replace the back stack with Home followed by [screens]. */

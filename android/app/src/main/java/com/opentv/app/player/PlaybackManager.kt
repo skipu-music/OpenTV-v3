@@ -5,6 +5,7 @@ package com.opentv.app.player
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -36,6 +37,7 @@ import com.opentv.app.data.ChannelRepository
 import com.opentv.app.data.Library
 import com.opentv.app.data.LogoCache
 import com.opentv.app.data.Prefs
+import com.opentv.app.record.Recording
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -173,8 +175,23 @@ class PlaybackManager(
         }
     }
 
-    /** True from the moment a channel is requested until the user stops playback. */
-    val hasSession: Boolean get() = channel != null || isLoading || errorMessage != null
+    /**
+     * A saved recording is playing instead of a live channel (then [channel] is null). Its position and length
+     * come from the file; see [playRecording].
+     */
+    var recording by mutableStateOf<Recording?>(null); private set
+    var filePositionMs by mutableLongStateOf(0L); private set
+    var fileDurationMs by mutableLongStateOf(0L); private set
+    var fileSeekable by mutableStateOf(true); private set
+
+    /** The recording has played to its end (the controls then offer "play again"). */
+    var ended by mutableStateOf(false); private set
+
+    /** Address of the stream that is playing now (what the Record button saves); null if no live channel is tuned. */
+    val currentStreamUrl: String? get() = channel?.streams?.getOrNull(sourceIndex)?.url
+
+    /** True from the moment a channel or recording is requested until the user stops playback. */
+    val hasSession: Boolean get() = channel != null || recording != null || isLoading || errorMessage != null
 
     init {
         applyVideoConstraints()
@@ -191,12 +208,14 @@ class PlaybackManager(
                 applyCushion() // normally done on the first timeline; this is the fallback
                 refreshTimeShift()
                 refreshMeters()
+                refreshFile()
                 delay(TIME_SHIFT_REFRESH_MS)
             }
         }
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                ended = playbackState == Player.STATE_ENDED && recording != null
                 if (playbackState == Player.STATE_READY) {
                     isLoading = false
                     errorMessage = null
@@ -233,6 +252,7 @@ class PlaybackManager(
             return
         }
         tuneJob?.cancel()
+        leaveRecording()
         isLoading = true
         errorMessage = null
         tuneJob = scope.launch {
@@ -256,6 +276,7 @@ class PlaybackManager(
     }
 
     fun retry() {
+        recording?.let { playRecording(it); return }
         val ch = channel ?: return
         start(ch)
     }
@@ -264,6 +285,7 @@ class PlaybackManager(
         tuneJob?.cancel()
         player.stop()
         player.clearMediaItems()
+        leaveRecording()
         channel = null
         isLoading = false
         isBuffering = false
@@ -281,6 +303,7 @@ class PlaybackManager(
     }
 
     private fun start(ch: Channel) {
+        leaveRecording()
         channel = ch
         sourceIndex = 0
         retried = false
@@ -319,6 +342,13 @@ class PlaybackManager(
     }
 
     private fun handleError(error: PlaybackException) {
+        if (recording != null) {
+            // A file on this phone: nothing to retry on other sources.
+            isLoading = false
+            isBuffering = false
+            errorMessage = "This recording could not be played. The file may be damaged."
+            return
+        }
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition()
             player.prepare()
@@ -362,7 +392,67 @@ class PlaybackManager(
 
     // ---- playback controls ------------------------------------------------------------
     fun togglePlay() {
-        if (errorMessage != null) retry() else player.playWhenReady = !player.playWhenReady
+        when {
+            errorMessage != null -> retry()
+            recording != null && player.playbackState == Player.STATE_ENDED -> {
+                player.seekTo(0L) // played to the end: start again
+                player.playWhenReady = true
+            }
+            else -> player.playWhenReady = !player.playWhenReady
+        }
+    }
+
+    // ---- saved recordings ------------------------------------------------------------------------------
+    /** Plays a saved recording from its start (replaces whatever is playing). */
+    fun playRecording(rec: Recording) {
+        tuneJob?.cancel()
+        channel = null
+        recording = rec
+        ended = false
+        isLoading = true
+        isBuffering = false
+        errorMessage = null
+        videoWidth = 0
+        videoHeight = 0
+        videoHeights = emptyList()
+        audioOptions = emptyList()
+        captionOptions = emptyList()
+        clearTimeShift()
+        cushionPending = false
+        filePositionMs = 0L
+        fileDurationMs = rec.durationMs
+        fileSeekable = true
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(rec.file)))
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    /** Jump to [positionMs] in the playing recording. */
+    fun seekRecording(positionMs: Long) {
+        if (recording == null) return
+        // Length unknown (0): do not squash every jump to the start.
+        val target = positionMs.coerceIn(0L, if (fileDurationMs > 0L) fileDurationMs else Long.MAX_VALUE)
+        player.seekTo(target)
+        filePositionMs = target
+    }
+
+    /** Skip forward ([deltaMs] > 0) or back in the playing recording. */
+    fun skipRecording(deltaMs: Long) = seekRecording(player.currentPosition + deltaMs)
+
+    private fun leaveRecording() {
+        recording = null
+        ended = false
+        filePositionMs = 0L
+        fileDurationMs = 0L
+    }
+
+    private fun refreshFile() {
+        val rec = recording ?: return
+        filePositionMs = player.currentPosition.coerceAtLeast(0L)
+        val d = player.duration
+        // A file that is written by this app may not state its length (transport streams): use the noted one.
+        fileDurationMs = if (d != C.TIME_UNSET && d > 0L) d else rec.durationMs
+        fileSeekable = player.isCurrentMediaItemSeekable
     }
 
     fun pause() {

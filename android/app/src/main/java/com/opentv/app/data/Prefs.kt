@@ -44,6 +44,16 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_CUSHION, DEFAULT_CUSHION_SEC)
         set(value) = sp.edit().putInt(K_CUSHION, value).apply()
 
+    /** Quality of recordings: 0 = same as the picture on screen, 1 = best available, 2 = data saver (max 480p). */
+    var recordQuality: Int
+        get() = sp.getInt(K_REC_QUALITY, 0).coerceIn(0, 2)
+        set(value) = sp.edit().putInt(K_REC_QUALITY, value).apply()
+
+    /** The notification permission was asked for once (Android 13+), so recording does not keep asking. */
+    var askedNotifications: Boolean
+        get() = sp.getBoolean(K_ASKED_NOTIF, false)
+        set(value) = sp.edit().putBoolean(K_ASKED_NOTIF, value).apply()
+
     /**
      * Random id of this installation (not linked to the person, the phone's serial number or any account),
      * created on first use. Kept in a file that Android does not copy into backups, so a phone that restores
@@ -133,6 +143,8 @@ class Prefs(context: Context) {
 
         private const val K_SHOW_DATA = "show_data_usage"
         private const val K_CLAP = "clap_to_change"
+        private const val K_REC_QUALITY = "record_quality"
+        private const val K_ASKED_NOTIF = "asked_notifications"
         private const val K_CLAP_SENS = "clap_sensitivity"
         private const val K_CUSHION = "buffer_cushion_sec"
         private const val K_STATS_AT = "stats_reported_at"

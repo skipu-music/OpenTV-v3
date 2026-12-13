@@ -75,7 +75,14 @@ fun ScaleToggleButton(mode: ScaleMode, onClick: () -> Unit, modifier: Modifier =
 }
 
 /** What the on-screen toast shows. [id] changes on every show so re-showing the same text restarts it. */
-data class Hud(val title: String, val detail: String? = null, val mode: ScaleMode? = null, val id: Long = System.nanoTime())
+data class Hud(
+    val title: String,
+    val detail: String? = null,
+    val mode: ScaleMode? = null,
+    val id: Long = System.nanoTime(),
+    /** How long it stays on screen. */
+    val holdMs: Long = 1300L,
+)
 
 /** Brief centred toast: current scaling mode (icon + name + detail) or a volume/brightness readout. */
 @Composable

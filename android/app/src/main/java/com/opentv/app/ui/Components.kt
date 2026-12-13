@@ -184,7 +184,7 @@ fun ChannelRow(
 
 /** Compact "now playing" bar shown on browse screens while a channel is tuned. */
 @Composable
-fun NowPlayingBar(title: String, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun NowPlayingBar(title: String, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier, label: String = "● LIVE") {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier
@@ -194,7 +194,7 @@ fun NowPlayingBar(title: String, onOpen: () -> Unit, onClose: () -> Unit, modifi
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("● LIVE", color = cs.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = cs.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Text(
             title,
             Modifier.weight(1f).padding(horizontal = 12.dp),

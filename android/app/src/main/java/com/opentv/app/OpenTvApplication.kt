@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.opentv.app.record.RecordingManager
 
 /**
  * Channel logos live on remote servers. This image loader keeps the logos of channels the user has
@@ -15,6 +16,12 @@ import coil.memory.MemoryCache
  *    make Coil re-download (and fail offline); we always trust what is on disk
  */
 class OpenTvApplication : Application(), ImageLoaderFactory {
+
+    /**
+     * Recording lives here, not in a screen or the view model: it must go on when the app is closed from the
+     * recent-apps list, as long as its notification is shown.
+     */
+    val recorder: RecordingManager by lazy { RecordingManager(this) }
 
     override fun onCreate() {
         super.onCreate()

@@ -68,6 +68,28 @@ Logic: `player/ClapDetector.kt` (pure, unit-tested), `ClapListener.kt` (micropho
   (no "offline or blocked" error and no jumping to backup streams), and playback restarts by itself when the connection returns.
 Logic: `PlaybackManager` (`applyCushion`, network callback), `player/TimeShift.cushionBackMs` and `player/OfflineNote.kt` (unit-tested).
 
+**Recording** – the red dot in the bottom row of the player (inline and full screen) records the channel that is playing. It is **not** a screen
+recording: the app downloads the channel's own video stream and saves it as a file inside the app, so the saved picture is always the clean video,
+whether it was being watched inline, full screen, in the floating (picture-in-picture) window, or not looked at at all.
+- Tap the red dot to start, the red square to stop. A red `REC 1:25 · 12.4 MB` pill shows while it runs. Recording goes on when you switch channels,
+  press Home, turn the screen off or swipe the app away: a notification (with a **Stop** button) keeps it alive. One recording at a time; starting another
+  one stops (and saves) the first.
+- It starts at the picture you are looking at (if you are a minute behind live, the recording starts a minute back) and records the same quality as the picture
+  (Settings -> Recording: same as the picture / best available / data saver, max 480p).
+- Home -> **Recordings** lists them (channel, date, length, size; delete with confirmation). Tapping one opens the **clean full-screen player**: landscape,
+  immersive, no data readout, no LIVE/quality badges, no pills. Tap shows the controls (play/pause, +-10 s, seek bar, picture-in-picture, screen size),
+  double-tap the left/right half skips 10 s, and they fade out after a few seconds. Back leaves the recording.
+- It downloads its own copy of the stream, so while you watch *and* record, the channel's data is used twice. Recordings are big (roughly 0.5-2 GB per hour
+  depending on the channel) and are kept in the app's private storage, outside Android backups; they go when the app is uninstalled. Recording stops by
+  itself (what was saved is kept) when the phone is almost out of storage (under 300 MB free), the channel stops sending video for 90 s, the stream ends
+  or after 5.5 hours.
+- Supported: HLS (`.m3u8`, live or finished, including AES-128 encrypted streams and fMP4) and direct video streams. **Not supported**: DASH (`.mpd`),
+  HLS with a separate audio playlist, and copy-protected (DRM / SAMPLE-AES) streams: the button then says why. Files are `.ts` (seekable) or `.mp4`
+  (fragmented MP4 recordings play, but skipping may not work).
+Logic: `record/Hls.kt` (playlist reader), `record/StreamRecorder.kt` (the downloader; start-point, retries, encryption, stall/storage/time limits),
+`record/RecordingStore.kt` (files + small `.properties` notes next to each), `record/RecordingManager.kt` and `RecordingService.kt` (background service and
+notification), `ui/RecordingScreens.kt`. The pure parts (about 80 tests, including a real local web server) run in the normal unit tests.
+
 **Screen size / aspect-ratio toggle** – the button in the bottom-right corner of the player controls cycles
 **Fit to Screen → Fill / Crop → Stretch → 100% Original Size** and briefly shows the mode name in a toast
 (the play/pause buttons fade out while the toast is visible, so the text is never drawn over them).
@@ -88,14 +110,14 @@ storage, `data/LogoCache.kt`). Lists only *read* that cache, so scrolling throug
 its logo is downloaded and saved. Those logos then show with no internet (e.g. in Recent); every other logo needs a connection and falls back to the
 channel's first letter. The channel list itself is bundled in the APK; only the video streams need a connection. Data saver skips logos.
 
-**Player panels** – Settings (quality, audio, captions, data saver, data readout, smooth playback, sleep timer) opens on the right side in full screen with no background, just
+**Player panels** – Settings (quality, audio, captions, data saver, data readout, smooth playback, clap control, recording, sleep timer) opens on the right side in full screen with no background, just
 text and ticks over the picture (inline it replaces the channel list below the video, in the normal theme colours).
 
 **Open links in the app** – a link to the web version (`https://skipu-music.github.io/OpenTV-v3/#/w/IN/<channel>`, `#/c/IN`, `#/g/<genre>`, `#/fav`)
 opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
 in the app without asking, see "Open web links in the app" below.
 
-Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `data/` (JSON repository,
+Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording), `data/` (JSON repository,
 prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
 
 **Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now

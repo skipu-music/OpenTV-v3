@@ -15,6 +15,8 @@ import com.opentv.app.ui.ChannelListScreen
 import com.opentv.app.ui.HomeScreen
 import com.opentv.app.ui.NowPlayingBar
 import com.opentv.app.ui.PlayerScreen
+import com.opentv.app.ui.RecordingPlayerScreen
+import com.opentv.app.ui.RecordingsScreen
 import com.opentv.app.update.CheckingScreen
 import com.opentv.app.update.UpdateScreen
 
@@ -39,11 +41,13 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
 
     // Playback was stopped while the player was showing: leave it.
     LaunchedEffect(screen, playback.hasSession) {
-        if (screen is Screen.Player && !playback.hasSession) vm.back()
+        if ((screen is Screen.Player || screen is Screen.RecordingPlayer) && !playback.hasSession) vm.back()
     }
 
     if (screen is Screen.Player) {
         PlayerScreen(vm, inPip = inPip, onBack = { vm.back() }, onEnterPip = onEnterPip)
+    } else if (screen is Screen.RecordingPlayer) {
+        RecordingPlayerScreen(vm, inPip = inPip, onEnterPip = onEnterPip)
     } else {
         // Surface sets the default text/icon colour (onBackground) for everything inside; without it
         // Compose falls back to black, which is invisible on the dark theme.
@@ -57,13 +61,15 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                     when (screen) {
                         Screen.Home -> HomeScreen(vm)
                         Screen.Admin -> AdminScreen(vm)
+                        Screen.Recordings -> RecordingsScreen(vm)
                         else -> ChannelListScreen(vm, screen)
                     }
                 }
                 if (playback.hasSession) {
                     NowPlayingBar(
-                        title = playback.channel?.name ?: "Loading…",
-                        onOpen = { vm.navigate(Screen.Player) },
+                        title = playback.channel?.name ?: playback.recording?.channelName ?: "Loading…",
+                        label = if (playback.recording != null) "▶ REC" else "● LIVE",
+                        onOpen = { vm.navigate(if (playback.recording != null) Screen.RecordingPlayer else Screen.Player) },
                         onClose = { playback.stop() },
                     )
                 }

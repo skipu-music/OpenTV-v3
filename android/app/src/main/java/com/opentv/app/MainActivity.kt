@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
     /** Pressing Home while a channel is playing shrinks it into a floating window. */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (vm.current is Screen.Player && vm.playback.player.isPlaying) enterPip()
+        if ((vm.current is Screen.Player || vm.current is Screen.RecordingPlayer) && vm.playback.player.isPlaying) enterPip()
     }
 
     private fun enterPip() {
