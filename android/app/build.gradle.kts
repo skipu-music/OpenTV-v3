@@ -4,12 +4,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Recording unit tests use the JDK's lightweight local HTTP server.
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    kotlinOptions.jvmTarget = "17"
-    kotlinOptions.freeCompilerArgs += "-J--add-modules=jdk.httpserver"
-}
-
 // ---- Versioning for the in-app updater -------------------------------------------------
 // Release builds (made by .github/workflows/release.yml, RELEASE_BUILD=true) use the workflow run number
 // as versionCode, so every published release is newer than the one before. Normal/dev builds stay at 1.
