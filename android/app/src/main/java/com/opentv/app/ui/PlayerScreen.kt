@@ -85,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -138,7 +139,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Settings, Channels }
+private enum class Panel { None, Settings, Channels, Quality, Record }
 
 private const val CONTROLS_TIMEOUT_MS = 3500L
 private const val HUD_TIMEOUT_MS = 1300L
@@ -163,6 +164,9 @@ private class PlayerUi {
     var interaction by mutableLongStateOf(0L)
     var hud by mutableStateOf<Hud?>(null)
     var brightnessTouched by mutableStateOf(false)
+
+    /** Starts the recording the viewer chose in the Record panel (set by the video, which owns the permission prompt). */
+    var recordHandler: (RecordMode) -> Unit = {}
 
     fun poke() {
         controlsVisible = true
@@ -312,26 +316,25 @@ private fun FullscreenLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VideoStage(vm, ui, onBack, onEnterPip, Modifier.fillMaxSize())
 
-        // ---- settings ----
-        AnimatedVisibility(
-            visible = ui.panel == Panel.Settings,
-            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
-            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
-            modifier = Modifier.align(Alignment.CenterEnd),
-        ) {
-            ProvideTextStyle(TextStyle(shadow = OverlayShadow)) {
-                Column(
-                    Modifier
-                        .width(340.dp)
-                        .fillMaxHeight()
-                        .pointerInput(Unit) { detectTapGestures { } },
-                ) {
-                    Column(Modifier.safeDrawingPadding()) {
-                        PanelHeader("Settings", GlassColors) { ui.panel = Panel.None }
-                        SettingsPanel(vm, GlassColors, glass = true, onToast = { ui.hud = it })
-                    }
-                }
-            }
+        // ---- settings, quality and record: panels from the right edge (text only, no background) ----
+        SidePanel(ui.panel == Panel.Settings, Modifier.align(Alignment.CenterEnd)) {
+            PanelHeader("Settings", GlassColors) { ui.panel = Panel.None }
+            SettingsPanel(vm, GlassColors, glass = true, onToast = { ui.hud = it })
+        }
+        SidePanel(ui.panel == Panel.Quality, Modifier.align(Alignment.CenterEnd)) {
+            PanelHeader("Quality", GlassColors) { ui.panel = Panel.None }
+            QualityPanel(vm.playback, GlassColors) { ui.panel = Panel.None }
+        }
+        SidePanel(ui.panel == Panel.Record, Modifier.align(Alignment.CenterEnd)) {
+            PanelHeader("Record", GlassColors) { ui.panel = Panel.None }
+            RecordChooserPanel(
+                recorder = vm.recorder,
+                text = GlassColors.text,
+                muted = GlassColors.muted,
+                accent = GlassColors.accent,
+                error = Color(0xFFFFB4AB),
+                onChoose = { mode -> ui.recordHandler(mode) },
+            )
         }
 
         // ---- channels: strip along the bottom edge ----
@@ -342,6 +345,28 @@ private fun FullscreenLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             ChannelStrip(vm) { ui.panel = Panel.None }
+        }
+    }
+}
+
+/** A full-screen panel that slides in from the right edge: no background, text with a soft shadow. */
+@Composable
+private fun SidePanel(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 3 }),
+        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 3 }),
+        modifier = modifier,
+    ) {
+        ProvideTextStyle(TextStyle(shadow = OverlayShadow)) {
+            Column(
+                Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) { detectTapGestures { } },
+            ) {
+                Column(Modifier.safeDrawingPadding()) { content() }
+            }
         }
     }
 }
@@ -391,9 +416,9 @@ private fun VideoStage(
         pendingRecord?.invoke()
         pendingRecord = null
     }
-    var showChooser by remember { mutableStateOf(false) }
 
     fun beginRecording(mode: RecordMode) {
+        ui.panel = Panel.None
         val ch = pm.channel ?: return
         val url = pm.currentStreamUrl ?: return
         val height = pm.videoHeight
@@ -424,19 +449,11 @@ private fun VideoStage(
             return
         }
         if (pm.currentStreamUrl == null) return
-        showChooser = true // "On this phone" or "On the server"
+        // "On this phone" or "On the server": a panel like the settings (beside the picture in full screen, under it otherwise)
+        ui.panel = if (ui.panel == Panel.Record) Panel.None else Panel.Record
+        ui.poke()
     }
-
-    if (showChooser) {
-        RecordChooserDialog(
-            recorder = recorder,
-            onDismiss = { showChooser = false },
-            onChoose = { mode ->
-                showChooser = false
-                beginRecording(mode)
-            },
-        )
-    }
+    SideEffect { ui.recordHandler = { mode -> beginRecording(mode) } }
 
     Box(modifier.background(Color.Black).clipToBounds()) {
         PlayerVideo(pm)
@@ -641,7 +658,14 @@ private fun VideoStage(
                             }
                             // (the small inline picture is narrow: with GO LIVE showing, the quality badge makes way for the buttons)
                             val crowded = !fullscreen && shiftShown && !TimeShift.isLive(pm.behindLiveMs)
-                            if (pm.videoHeight > 0 && !crowded) Badge("${pm.videoHeight}p", Color.White.copy(alpha = 0.7f))
+                            // tapping the resolution opens the quality list (it used to be in the settings)
+                            val qualityLabel = if (pm.videoHeight > 0) "${pm.videoHeight}p" else if (pm.videoHeights.isNotEmpty()) "Auto" else null
+                            if (qualityLabel != null && !crowded) {
+                                Badge(qualityLabel, Color.White.copy(alpha = 0.7f)) {
+                                    ui.panel = if (ui.panel == Panel.Quality) Panel.None else Panel.Quality
+                                    ui.poke()
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (fullscreen) {
@@ -918,6 +942,21 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
             val colors = themeColors()
             PanelHeader("Settings", colors) { ui.panel = Panel.None }
             SettingsPanel(vm, colors, glass = false, onToast = { ui.hud = it })
+        } else if (ui.panel == Panel.Quality) {
+            val colors = themeColors()
+            PanelHeader("Quality", colors) { ui.panel = Panel.None }
+            QualityPanel(pm, colors) { ui.panel = Panel.None }
+        } else if (ui.panel == Panel.Record) {
+            val colors = themeColors()
+            PanelHeader("Record", colors) { ui.panel = Panel.None }
+            RecordChooserPanel(
+                recorder = vm.recorder,
+                text = colors.text,
+                muted = colors.muted,
+                accent = colors.accent,
+                error = cs.error,
+                onChoose = { mode -> ui.recordHandler(mode) },
+            )
         } else {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
@@ -1193,11 +1232,6 @@ private fun PanelHeader(title: String, colors: PanelColors, onClose: () -> Unit)
 private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onToast: (Hud) -> Unit) {
     val pm = vm.playback
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
-        if (pm.videoHeights.isNotEmpty()) {
-            SectionTitle("Quality", c)
-            OptionRow("Auto", pm.qualityCap == 0, c) { pm.updateQualityCap(0) }
-            pm.videoHeights.forEach { h -> OptionRow("${h}p", pm.qualityCap == h, c) { pm.updateQualityCap(h) } }
-        }
         if (pm.audioOptions.size > 1) {
             SectionTitle("Audio", c)
             OptionRow("Auto", pm.audioOptions.none { it.selected }, c) { pm.selectAudio(null) }
@@ -1260,9 +1294,9 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
             OptionRow(label, vm.recorder.quality == q, c) { vm.recorder.updateQuality(q) }
         }
         Text(
-            "The red button saves the channel inside the app (not a screen recording): it keeps going in the background " +
-                "and shows the same clean picture however you watched. It downloads its own copy, so it uses extra data " +
-                "and storage while you watch. Delete recordings from the Recordings list on the home screen.",
+            "The red button saves the channel on your phone (Movies/OpenTV folder) or on the server (not a screen recording): " +
+                "it keeps going in the background and shows the same clean picture however you watched. It downloads its own " +
+                "copy, so it uses extra data while you watch. Delete recordings from the Recordings list on the home screen.",
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             color = c.muted,
             fontSize = 12.sp,
@@ -1271,6 +1305,31 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
             OptionRow(label, pm.sleepMinutes == m, c) {
                 pm.setSleepTimer(m) { onToast(Hud("Sleep timer ended")) }
+            }
+        }
+    }
+}
+
+/** The picture quality list: opened by the resolution badge ("720p") at the bottom of the picture. */
+@Composable
+private fun QualityPanel(pm: PlaybackManager, c: PanelColors, onPicked: () -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+        if (pm.videoHeights.isEmpty()) {
+            Text(
+                "This channel has only one quality.",
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                color = c.muted,
+            )
+        } else {
+            OptionRow("Auto", pm.qualityCap == 0, c) {
+                pm.updateQualityCap(0)
+                onPicked()
+            }
+            pm.videoHeights.forEach { h ->
+                OptionRow("${h}p", pm.qualityCap == h, c) {
+                    pm.updateQualityCap(h)
+                    onPicked()
+                }
             }
         }
     }

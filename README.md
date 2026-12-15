@@ -23,7 +23,7 @@ cd site && python3 -m http.server  # open http://localhost:8000
 ## Features
 - **Bottom channel strip** (fullscreen, ☰ → grid button): a swipeable carousel that stays open until you close it. Back button returns to the previous menu.
 - **Filters**: current country, Recent, Favorites, any country, any genre. The country page also filters by genre.
-- **Quality**: every resolution the stream offers (or Auto). **Audio** and **Captions** tracks when the stream has them (default: Auto).
+- **Quality**: tap the resolution badge (e.g. `720p`, next to LIVE at the bottom of the picture, small and full screen) to pick any resolution the stream offers, or Auto. **Audio** and **Captions** tracks (in Settings) when the stream has them (default: Auto).
 - **Data saver**: caps Auto quality at 480p, shrinks the buffer, and skips channel logos.
 - Fill/Fit screen, sleep timer, picture-in-picture, mini player, favorites, recent channels, screen wake lock, lock-screen media controls.
 
@@ -125,8 +125,8 @@ storage, `data/LogoCache.kt`). Lists only *read* that cache, so scrolling throug
 its logo is downloaded and saved. Those logos then show with no internet (e.g. in Recent); every other logo needs a connection and falls back to the
 channel's first letter. The channel list itself is bundled in the APK; only the video streams need a connection. Data saver skips logos.
 
-**Player panels** – Settings (quality, audio, captions, data saver, data readout, smooth playback, clap control, recording, sleep timer) opens on the right side in full screen with no background, just
-text and ticks over the picture (inline it replaces the channel list below the video, in the normal theme colours).
+**Player panels** – Settings (audio, captions, data saver, data readout, smooth playback, clap control, recording, sleep timer), Quality (the resolution badge) and Record (the red dot: On this phone / On the server) open on the
+right side in full screen with no background, just text and ticks over the picture (inline they replace the channel list below the video, in the normal theme colours).
 
 **Open links in the app** – a link to the web version (`https://skipu-music.github.io/OpenTV-v3/#/w/IN/<channel>`, `#/c/IN`, `#/g/<genre>`, `#/fav`)
 opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
