@@ -1,7 +1,10 @@
 package com.opentv.app.record
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -11,68 +14,62 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** HttpFetcher and the recorder against a real (local) web server. */
 class HttpFetcherTest {
-    private lateinit var server: HttpServer
+    private lateinit var server: MockWebServer
     private lateinit var base: String
     private val body = ByteArray(5000) { (it % 251).toByte() }
     private val rangeHeaders = ArrayList<String?>()
     private val userAgents = ArrayList<String?>()
 
-    private fun send(ex: HttpExchange, code: Int, data: ByteArray, type: String = "application/octet-stream") {
-        ex.responseHeaders.add("Content-Type", type)
-        ex.sendResponseHeaders(code, if (data.isEmpty()) -1 else data.size.toLong())
-        if (data.isNotEmpty()) ex.responseBody.use { it.write(data) } else ex.close()
-    }
+    private fun response(code: Int, data: ByteArray, type: String = "application/octet-stream") =
+        MockResponse().setResponseCode(code).addHeader("Content-Type", type).setBody(Buffer().write(data))
 
     @Before
     fun start() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        base = "http://127.0.0.1:${server.address.port}"
-        server.createContext("/") { ex ->
-            userAgents += ex.requestHeaders.getFirst("User-Agent")
-            when (ex.requestURI.path) {
-                "/hop1" -> { ex.responseHeaders.add("Location", "/hop2"); send(ex, 302, ByteArray(0)) }
-                "/hop2" -> { ex.responseHeaders.add("Location", "$base/final/video.bin"); send(ex, 301, ByteArray(0)) }
-                "/final/video.bin" -> send(ex, 200, body, "video/mp2t")
-                "/loop" -> { ex.responseHeaders.add("Location", "/loop"); send(ex, 302, ByteArray(0)) }
-                "/gone" -> send(ex, 404, "no".toByteArray())
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                userAgents += request.getHeader("User-Agent")
+                return when (request.requestUrl?.encodedPath) {
+                "/hop1" -> MockResponse().setResponseCode(302).addHeader("Location", "/hop2").addHeader("Content-Type", "application/octet-stream")
+                "/hop2" -> MockResponse().setResponseCode(301).addHeader("Location", "$base/final/video.bin").addHeader("Content-Type", "application/octet-stream")
+                "/final/video.bin" -> response(200, body, "video/mp2t")
+                "/loop" -> MockResponse().setResponseCode(302).addHeader("Location", "/loop").addHeader("Content-Type", "application/octet-stream")
+                "/gone" -> response(404, "no".toByteArray())
                 "/range" -> {
-                    val h = ex.requestHeaders.getFirst("Range")
+                    val h = request.getHeader("Range")
                     rangeHeaders += h
                     val m = Regex("bytes=(\\d+)-(\\d*)").find(h ?: "")
-                    if (m == null) send(ex, 200, body) else {
+                    if (m == null) response(200, body) else {
                         val from = m.groupValues[1].toInt()
                         val to = m.groupValues[2].ifEmpty { "${body.size - 1}" }.toInt()
-                        ex.responseHeaders.add("Content-Range", "bytes $from-$to/${body.size}")
-                        send(ex, 206, body.copyOfRange(from, to + 1))
+                        response(206, body.copyOfRange(from, to + 1)).addHeader("Content-Range", "bytes $from-$to/${body.size}")
                     }
                 }
-                "/norange" -> send(ex, 200, body) // ignores the Range header
+                "/norange" -> response(200, body) // ignores the Range header
                 "/slow" -> {
-                    ex.sendResponseHeaders(200, 0)
-                    ex.responseBody.write(1)
-                    ex.responseBody.flush()
-                    try { Thread.sleep(8000) } catch (e: InterruptedException) { }
-                    try { ex.close() } catch (e: Exception) { }
+                    val slowBody = Buffer().write(ByteArray(10_000) { 1 })
+                    MockResponse().setResponseCode(200).setChunkedBody(slowBody, 1).throttleBody(1, 8, TimeUnit.SECONDS)
                 }
-                "/vod/master.m3u8" -> send(ex, 200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nlow/p.m3u8\n".toByteArray(), "application/vnd.apple.mpegurl")
-                "/vod/low/p.m3u8" -> send(ex, 200, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n".toByteArray(), "application/vnd.apple.mpegurl")
-                "/vod/low/s0.ts" -> send(ex, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 1 })
-                "/vod/low/s1.ts" -> send(ex, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 2 })
-                else -> send(ex, 404, ByteArray(0))
+                "/vod/master.m3u8" -> response(200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nlow/p.m3u8\n".toByteArray(), "application/vnd.apple.mpegurl")
+                "/vod/low/p.m3u8" -> response(200, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n".toByteArray(), "application/vnd.apple.mpegurl")
+                "/vod/low/s0.ts" -> response(200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 1 })
+                "/vod/low/s1.ts" -> response(200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 2 })
+                else -> response(404, ByteArray(0))
+                }
             }
         }
         server.start()
+        base = server.url("/").toString().removeSuffix("/")
     }
 
     @After
-    fun stop() = server.stop(0)
+    fun stop() = server.shutdown()
 
     private fun fetcher() = HttpFetcher("TestAgent/1.0", connectTimeoutMs = 2000, readTimeoutMs = 3000)
 

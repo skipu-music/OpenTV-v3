@@ -48,8 +48,6 @@ jobs:
 
       - name: Unit tests
         working-directory: android
-        env:
-          JAVA_TOOL_OPTIONS: --add-modules=jdk.httpserver
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Build debug APK
