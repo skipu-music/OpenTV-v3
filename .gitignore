@@ -8,3 +8,6 @@ android/app/src/main/assets/data/
 
 *.jks
 .secrets/
+
+__pycache__/
+*.py[cod]
