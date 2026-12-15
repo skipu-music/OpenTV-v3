@@ -32,6 +32,9 @@ enum class StopReason {
 
     /** Anything else. */
     ERROR,
+
+    /** A recording made by the server ended because the phone stayed offline for too long. */
+    PHONE_AWAY,
 }
 
 class RecordOptions(

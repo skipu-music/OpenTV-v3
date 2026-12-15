@@ -1,5 +1,7 @@
 package com.opentv.app.record
 
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -9,29 +11,68 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.OutputStream
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.URI
+import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** HttpFetcher and the recorder against a small local HTTP/1.1 server. */
+/** HttpFetcher and the recorder against a real (local) web server. */
 class HttpFetcherTest {
-    private lateinit var server: MiniHttpServer
+    private lateinit var server: HttpServer
     private lateinit var base: String
     private val body = ByteArray(5000) { (it % 251).toByte() }
+    private val rangeHeaders = ArrayList<String?>()
+    private val userAgents = ArrayList<String?>()
+
+    private fun send(ex: HttpExchange, code: Int, data: ByteArray, type: String = "application/octet-stream") {
+        ex.responseHeaders.add("Content-Type", type)
+        ex.sendResponseHeaders(code, if (data.isEmpty()) -1 else data.size.toLong())
+        if (data.isNotEmpty()) ex.responseBody.use { it.write(data) } else ex.close()
+    }
 
     @Before
     fun start() {
-        server = MiniHttpServer(body)
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        base = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/") { ex ->
+            userAgents += ex.requestHeaders.getFirst("User-Agent")
+            when (ex.requestURI.path) {
+                "/hop1" -> { ex.responseHeaders.add("Location", "/hop2"); send(ex, 302, ByteArray(0)) }
+                "/hop2" -> { ex.responseHeaders.add("Location", "$base/final/video.bin"); send(ex, 301, ByteArray(0)) }
+                "/final/video.bin" -> send(ex, 200, body, "video/mp2t")
+                "/loop" -> { ex.responseHeaders.add("Location", "/loop"); send(ex, 302, ByteArray(0)) }
+                "/gone" -> send(ex, 404, "no".toByteArray())
+                "/range" -> {
+                    val h = ex.requestHeaders.getFirst("Range")
+                    rangeHeaders += h
+                    val m = Regex("bytes=(\\d+)-(\\d*)").find(h ?: "")
+                    if (m == null) send(ex, 200, body) else {
+                        val from = m.groupValues[1].toInt()
+                        val to = m.groupValues[2].ifEmpty { "${body.size - 1}" }.toInt()
+                        ex.responseHeaders.add("Content-Range", "bytes $from-$to/${body.size}")
+                        send(ex, 206, body.copyOfRange(from, to + 1))
+                    }
+                }
+                "/norange" -> send(ex, 200, body) // ignores the Range header
+                "/slow" -> {
+                    ex.sendResponseHeaders(200, 0)
+                    ex.responseBody.write(1)
+                    ex.responseBody.flush()
+                    try { Thread.sleep(8000) } catch (e: InterruptedException) { }
+                    try { ex.close() } catch (e: Exception) { }
+                }
+                "/vod/master.m3u8" -> send(ex, 200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nlow/p.m3u8\n".toByteArray(), "application/vnd.apple.mpegurl")
+                "/vod/low/p.m3u8" -> send(ex, 200, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n".toByteArray(), "application/vnd.apple.mpegurl")
+                "/vod/low/s0.ts" -> send(ex, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 1 })
+                "/vod/low/s1.ts" -> send(ex, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47.toByte() else 2 })
+                else -> send(ex, 404, ByteArray(0))
+            }
+        }
         server.start()
-        base = server.baseUrl
     }
 
     @After
-    fun stop() = server.stop()
+    fun stop() = server.stop(0)
 
     private fun fetcher() = HttpFetcher("TestAgent/1.0", connectTimeoutMs = 2000, readTimeoutMs = 3000)
 
@@ -47,7 +88,7 @@ class HttpFetcherTest {
         val (data, finalUrl) = readAll("$base/hop1")
         assertArrayEquals(body, data)
         assertEquals("$base/final/video.bin", finalUrl)
-        assertTrue(server.userAgents.all { it == "TestAgent/1.0" })
+        assertTrue(userAgents.all { it == "TestAgent/1.0" })
     }
 
     @Test
@@ -74,7 +115,7 @@ class HttpFetcherTest {
     fun asksForAByteRange() {
         val (data, _) = readAll("$base/range", offset = 1000, length = 500)
         assertArrayEquals(body.copyOfRange(1000, 1500), data)
-        assertEquals("bytes=1000-1499", server.rangeHeaders.last())
+        assertEquals("bytes=1000-1499", rangeHeaders.last())
     }
 
     @Test
@@ -85,6 +126,8 @@ class HttpFetcherTest {
 
     @Test
     fun abortEndsAStalledDownloadWithAnIoException() {
+        // Android's HttpURLConnection cancels a blocked read at once on abort(); the desktop JDK used for these
+        // tests only gives up when the read timeout (3 s here) expires. Either way the result is an IOException.
         val f = fetcher()
         val finished = CountDownLatch(1)
         var error: Throwable? = null
@@ -92,7 +135,7 @@ class HttpFetcherTest {
             try {
                 f.open("$base/slow").use { s ->
                     val buf = ByteArray(100)
-                    while (s.stream.read(buf) >= 0) { }
+                    while (s.stream.read(buf) >= 0) { /* the server never finishes */ }
                 }
             } catch (e: Throwable) {
                 error = e
@@ -111,6 +154,7 @@ class HttpFetcherTest {
     fun abortBeforeOpenFailsTheNextAttemptOnlyOnce() {
         val f = fetcher()
         f.abort()
+        // open() starts a new attempt: the abort belongs to the download that was running, not to later ones.
         val (data, _) = f.open("$base/final/video.bin").use { it.stream.readBytes() to it.finalUrl }
         assertArrayEquals(body, data)
     }
@@ -136,97 +180,6 @@ class HttpFetcherTest {
         val result = StreamRecorder(fetcher()).record("$base/hop1", RecordOptions(), { out }, { _, _ -> })
         assertEquals(StopReason.ENDED, result.reason)
         assertEquals(body.size.toLong(), result.bytes)
-        assertEquals("ts", result.extension)
-    }
-
-    private class MiniHttpServer(private val body: ByteArray) {
-        private val socket = ServerSocket(0)
-        private var running = false
-        private val workers = ArrayList<Thread>()
-        val baseUrl = "http://127.0.0.1:${socket.localPort}"
-        val rangeHeaders = ArrayList<String?>()
-        val userAgents = ArrayList<String?>()
-
-        fun start() {
-            running = true
-            thread(isDaemon = true, name = "mini-http-accept") {
-                while (running) {
-                    try {
-                        val client = socket.accept()
-                        val worker = thread(isDaemon = true, name = "mini-http-client") { serve(client) }
-                        synchronized(workers) { workers += worker }
-                    } catch (_: IOException) {
-                        if (running) throw IllegalStateException("HTTP test server stopped unexpectedly")
-                    }
-                }
-            }
-        }
-
-        fun stop() {
-            running = false
-            socket.close()
-            synchronized(workers) { workers.forEach { it.join(1000) } }
-        }
-
-        private fun serve(client: Socket) {
-            client.use { c ->
-                val input = c.getInputStream().bufferedReader()
-                val requestLine = input.readLine() ?: return
-                val headers = HashMap<String, String>()
-                while (true) {
-                    val line = input.readLine() ?: return
-                    if (line.isEmpty()) break
-                    val colon = line.indexOf(':')
-                    if (colon > 0) headers[line.substring(0, colon).lowercase()] = line.substring(colon + 1).trim()
-                }
-                val path = URI(requestLine.substringAfter(' ').substringBeforeLast(' ')).path
-                synchronized(userAgents) { userAgents += headers["user-agent"] }
-                val range = headers["range"]
-                when (path) {
-                    "/hop1" -> respond(c, 302, headers = mapOf("Location" to "/hop2"))
-                    "/hop2" -> respond(c, 301, headers = mapOf("Location" to "$baseUrl/final/video.bin"))
-                    "/final/video.bin" -> respond(c, 200, body = body, contentType = "video/mp2t")
-                    "/loop" -> respond(c, 302, headers = mapOf("Location" to "/loop"))
-                    "/gone" -> respond(c, 404, body = "no".toByteArray())
-                    "/range" -> {
-                        synchronized(rangeHeaders) { rangeHeaders += range }
-                        val match = Regex("bytes=(\\d+)-(\\d*)").find(range.orEmpty())
-                        if (match == null) respond(c, 200, body = body)
-                        else {
-                            val from = match.groupValues[1].toInt()
-                            val to = match.groupValues[2].ifEmpty { "${body.size - 1}" }.toInt()
-                            respond(c, 206, body = body.copyOfRange(from, to + 1), headers = mapOf("Content-Range" to "bytes $from-$to/${body.size}"))
-                        }
-                    }
-                    "/norange" -> respond(c, 200, body = body)
-                    "/slow" -> {
-                        respond(c, 200, body = byteArrayOf(1), closeAfterBody = false)
-                        Thread.sleep(8000)
-                    }
-                    "/vod/master.m3u8" -> respond(c, 200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nlow/p.m3u8\n".toByteArray(), "application/vnd.apple.mpegurl")
-                    "/vod/low/p.m3u8" -> respond(c, 200, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n".toByteArray(), "application/vnd.apple.mpegurl")
-                    "/vod/low/s0.ts" -> respond(c, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47 else 1 })
-                    "/vod/low/s1.ts" -> respond(c, 200, ByteArray(188 * 3) { if (it % 188 == 0) 0x47 else 2 })
-                    else -> respond(c, 404)
-                }
-            }
-        }
-
-        private fun respond(
-            client: Socket,
-            code: Int,
-            body: ByteArray = ByteArray(0),
-            contentType: String = "application/octet-stream",
-            headers: Map<String, String> = emptyMap(),
-            closeAfterBody: Boolean = true,
-        ) {
-            val out = client.getOutputStream()
-            val reason = when (code) { 200 -> "OK"; 206 -> "Partial Content"; 301 -> "Moved Permanently"; 302 -> "Found"; 404 -> "Not Found"; else -> "Error" }
-            val extra = headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
-            val length = if (closeAfterBody) "Content-Length: ${body.size}\r\n" else ""
-            out.write("HTTP/1.1 $code $reason\r\n${extra}Content-Type: $contentType\r\n$length\r\n".toByteArray())
-            out.write(body)
-            out.flush()
-        }
+        assertEquals("video/mp2t content has no extension of its own: sniffed from bytes", "ts", result.extension)
     }
 }

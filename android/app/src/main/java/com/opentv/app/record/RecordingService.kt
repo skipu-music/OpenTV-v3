@@ -20,9 +20,10 @@ import com.opentv.app.R
 import com.opentv.app.player.DataUsage
 
 /**
- * Foreground service that exists only while a recording runs. It does not record anything itself (that is
- * [RecordingManager]); it gives the app the "foreground" status Android needs to keep downloading with the
- * screen off or the app in the background, and shows the notification with its Stop button.
+ * Foreground service that exists only while a recording runs (or a recording is brought over from the server).
+ * It does not record anything itself (that is [RecordingManager]); it gives the app the "foreground" status Android
+ * needs to keep working with the screen off or the app in the background, and shows the notification with its
+ * Stop button.
  */
 class RecordingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
@@ -30,7 +31,7 @@ class RecordingService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             val recorder = recorder()
-            if (recorder.current == null) {
+            if (recorder.current == null && recorder.downloading == null) {
                 ServiceCompat.stopForeground(this@RecordingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
@@ -100,7 +101,23 @@ object RecordingNotifications {
     }
 
     fun ongoing(context: Context, recorder: RecordingManager): Notification {
-        val name = recorder.current?.channelName
+        val live = recorder.current
+        val name = live?.channelName
+        val download = recorder.downloading
+        val title: String
+        val text: String
+        if (live == null && download != null) {
+            title = "Saving ${download.name} to your phone"
+            text = if (download.total > 0L) {
+                "${(download.bytes * 100 / download.total).coerceIn(0L, 100L)}% · ${DataUsage.format(download.bytes)} of ${DataUsage.format(download.total)}"
+            } else {
+                "Getting the recording from the server"
+            }
+        } else {
+            title = if (name.isNullOrEmpty()) "Recording" else if (live?.mode == RecordMode.SERVER) "Recording $name on the server" else "Recording $name"
+            val numbers = RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes)
+            text = recorder.serverStatus?.let { "$numbers\n$it" } ?: numbers
+        }
         val stop = PendingIntent.getService(
             context,
             1,
@@ -109,8 +126,9 @@ object RecordingNotifications {
         )
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_record)
-            .setContentTitle(if (name.isNullOrEmpty()) "Recording" else "Recording $name")
-            .setContentText(RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes))
+            .setContentTitle(title)
+            .setContentText(text.substringBefore('\n'))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openApp(context))
             .addAction(NotificationCompat.Action.Builder(R.drawable.ic_stat_stop, "Stop", stop).build())
             .setOngoing(true)

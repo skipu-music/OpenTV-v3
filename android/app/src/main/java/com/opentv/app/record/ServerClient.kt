@@ -1,0 +1,227 @@
+package com.opentv.app.record
+
+import java.io.IOException
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** What the phone asks the recorder server to record. */
+class ServerRequest(
+    val url: String,
+    /** "SAME", "BEST" or "SAVER" (the phone's quality setting). */
+    val quality: String,
+    val height: Int,
+    val name: String,
+    val channelId: String,
+)
+
+/** One recording job on the server, as the server reports it. */
+class ServerJob(
+    val id: String,
+    /** "starting", "recording", "done" or "failed". */
+    val state: String,
+    val reason: String?,
+    val detail: String?,
+    val durationMs: Long,
+    val bytes: Long,
+    val awayLimitMs: Long,
+    /** Time left before the server stops by itself because the phone is away; null once finished. */
+    val awayLeftMs: Long?,
+    val extension: String,
+) {
+    val isFinished: Boolean get() = state == DONE || state == FAILED
+
+    companion object {
+        const val STARTING = "starting"
+        const val RECORDING = "recording"
+        const val DONE = "done"
+        const val FAILED = "failed"
+
+        fun fromJson(m: Map<*, *>): ServerJob? {
+            val id = m.jsonString("id") ?: return null
+            return ServerJob(
+                id = id,
+                state = m.jsonString("state") ?: RECORDING,
+                reason = m.jsonString("reason"),
+                detail = m.jsonString("detail"),
+                durationMs = m.jsonLong("durationMs") ?: 0L,
+                bytes = m.jsonLong("bytes") ?: 0L,
+                awayLimitMs = m.jsonLong("awayLimitMs") ?: AWAY_DEFAULT_MS,
+                awayLeftMs = m.jsonLong("awayLeftMs"),
+                extension = m.jsonString("extension") ?: "ts",
+            )
+        }
+
+        const val AWAY_DEFAULT_MS = 30 * 60_000L
+    }
+}
+
+class ServerInfo(val freeBytes: Long, val running: Int, val maxRunning: Int)
+
+/** The server answered, but with an error (wrong code, busy, not found ...). A lost connection is an [IOException] instead. */
+class ServerException(val status: Int, val error: String, val detail: String?) : Exception("Server answered $status $error")
+
+/** How far a download got ([endOffset]) and how big the file is ([totalBytes], -1 = unknown). */
+class DownloadResult(val endOffset: Long, val totalBytes: Long)
+
+/** The server's calls, as an interface so the logic that uses them can be tested without a network. */
+interface ServerApi {
+    fun info(): ServerInfo
+
+    fun create(request: ServerRequest): ServerJob
+
+    /** The job's state. Asking also tells the server the phone is still there (the "heartbeat"). */
+    fun get(id: String): ServerJob
+
+    /** Stops the recording. [keepMs] cuts the file to that length (used when the stop was pressed a while ago). */
+    fun stop(id: String, keepMs: Long?): ServerJob
+
+    fun delete(id: String)
+
+    /** Copies the file from byte [from] on into [out]; stops early (without error) when [cancelled] says so. */
+    fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult
+}
+
+/** HTTP implementation of [ServerApi] (see server/README.md for the protocol). */
+class ServerClient(baseUrl: String, code: String) : ServerApi {
+    private val base = baseUrl.trim().trimEnd('/')
+    private val token = code.filter { it.code in 33..126 } // header-safe
+
+    override fun info(): ServerInfo {
+        val m = call("GET", "/info", null, WAKE_READ_MS)
+        return ServerInfo(m.jsonLong("freeBytes") ?: 0L, (m.jsonLong("running") ?: 0L).toInt(), (m.jsonLong("maxRunning") ?: 1L).toInt())
+    }
+
+    override fun create(request: ServerRequest): ServerJob {
+        val body = MiniJson.write(
+            linkedMapOf(
+                "url" to request.url,
+                "quality" to request.quality,
+                "height" to request.height,
+                "name" to request.name,
+                "channelId" to request.channelId,
+            ),
+        )
+        return job(call("POST", "/jobs", body, WAKE_READ_MS))
+    }
+
+    override fun get(id: String): ServerJob = job(call("GET", "/jobs/${enc(id)}", null, QUICK_READ_MS))
+
+    override fun stop(id: String, keepMs: Long?): ServerJob =
+        job(call("POST", "/jobs/${enc(id)}/stop", MiniJson.write(linkedMapOf("keepMs" to keepMs)), STOP_READ_MS))
+
+    override fun delete(id: String) {
+        call("DELETE", "/jobs/${enc(id)}", null, QUICK_READ_MS)
+    }
+
+    override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
+        val conn = open("GET", "/jobs/${enc(id)}/file", FILE_READ_MS)
+        try {
+            if (from > 0L) conn.setRequestProperty("Range", "bytes=$from-")
+            val status = conn.responseCode
+            if (status == 416) {
+                // "Nothing after that byte": the whole file is already on the phone.
+                return DownloadResult(from, totalFromRange(conn.getHeaderField("Content-Range")) ?: from)
+            }
+            if (status != 200 && status != 206) throw failure(conn, status)
+            var skip = if (status == 200) from else 0L // the server ignored the range and sent everything: drop what we have
+            val length = conn.contentLengthLong
+            val total = when {
+                status == 206 -> totalFromRange(conn.getHeaderField("Content-Range")) ?: if (length >= 0) from + length else -1L
+                length >= 0 -> length
+                else -> -1L
+            }
+            var offset = from
+            conn.inputStream.use { input ->
+                val buf = ByteArray(CHUNK)
+                while (!cancelled()) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    var start = 0
+                    if (skip > 0L) {
+                        val drop = minOf(skip, n.toLong()).toInt()
+                        skip -= drop
+                        start = drop
+                    }
+                    if (n > start) {
+                        out.write(buf, start, n - start)
+                        offset += n - start
+                        progress(offset)
+                    }
+                }
+            }
+            return DownloadResult(offset, total)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ---- plumbing ------------------------------------------------------------------------------------------
+    private fun enc(id: String) = java.net.URLEncoder.encode(id, "UTF-8")
+
+    private fun job(m: Map<*, *>): ServerJob = ServerJob.fromJson(m) ?: throw IOException("The server's answer was not understood")
+
+    private fun open(method: String, path: String, readTimeoutMs: Int): HttpURLConnection {
+        val conn = URL(base + path).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = CONNECT_MS
+        conn.readTimeout = readTimeoutMs
+        conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty("Accept", "application/json")
+        return conn
+    }
+
+    /** One JSON call. Network trouble -> [IOException]; an error answer -> [ServerException]. */
+    private fun call(method: String, path: String, body: String?, readTimeoutMs: Int): Map<*, *> {
+        val conn = open(method, path, readTimeoutMs)
+        try {
+            if (body != null) {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
+            }
+            val status = conn.responseCode
+            if (status !in 200..299) throw failure(conn, status)
+            val text = conn.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
+            if (text.isBlank()) return emptyMap<String, Any?>()
+            return try {
+                MiniJson.parse(text) as? Map<*, *> ?: throw IOException("The server's answer was not understood")
+            } catch (e: MiniJson.ParseException) {
+                throw IOException("The server's answer was not understood")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun failure(conn: HttpURLConnection, status: Int): ServerException {
+        val text = try {
+            conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+        } catch (e: IOException) {
+            ""
+        }
+        val m = try {
+            MiniJson.parse(text) as? Map<*, *>
+        } catch (e: MiniJson.ParseException) {
+            null // e.g. the host's "service is waking up" page
+        }
+        return ServerException(status, m?.jsonString("error") ?: "http_$status", m?.jsonString("detail"))
+    }
+
+    private fun totalFromRange(header: String?): Long? = header?.substringAfterLast('/', "")?.trim()?.toLongOrNull()
+
+    private companion object {
+        const val CONNECT_MS = 20_000
+        const val QUICK_READ_MS = 20_000
+
+        /** A free Render service that went to sleep needs about a minute to wake up. */
+        const val WAKE_READ_MS = 100_000
+
+        /** Stopping may have to cut the file, which takes a while on a small server. */
+        const val STOP_READ_MS = 150_000
+        const val FILE_READ_MS = 40_000
+        const val CHUNK = 64 * 1024
+    }
+}

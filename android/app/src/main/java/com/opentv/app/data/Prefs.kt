@@ -79,6 +79,36 @@ class Prefs(context: Context) {
             if (value.isNullOrEmpty()) file.delete() else writeLine(file, value)
         }
 
+    /** Secret access code of the recorder server, typed once on the "Record" choice (never backed up). */
+    var serverCode: String?
+        get() = readLine(File(appContext.noBackupFilesDir, "recorder_code"))?.takeIf { it.isNotEmpty() }
+        set(value) {
+            val file = File(appContext.noBackupFilesDir, "recorder_code")
+            if (value.isNullOrEmpty()) file.delete() else writeLine(file, value)
+        }
+
+    /** Recordings made on the server that still have to be brought to the phone (JSON; never backed up). */
+    var serverJobs: String?
+        get() = readLine(File(appContext.noBackupFilesDir, "server_jobs"))
+        set(value) {
+            val file = File(appContext.noBackupFilesDir, "server_jobs")
+            if (value.isNullOrEmpty()) {
+                file.delete()
+                return
+            }
+            try {
+                // Write beside it and rename, so a crash never leaves half a list behind.
+                val tmp = File(appContext.noBackupFilesDir, "server_jobs.tmp")
+                tmp.writeText(value)
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                }
+            } catch (e: IOException) {
+                // not fatal: the recordings stay on the server until it forgets them
+            }
+        }
+
     /** Max video height in px; 0 = automatic. */
     var qualityCap: Int
         get() = sp.getInt(K_QUALITY, 0)

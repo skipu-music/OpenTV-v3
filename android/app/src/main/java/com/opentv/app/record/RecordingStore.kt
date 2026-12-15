@@ -2,13 +2,14 @@ package com.opentv.app.record
 
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
 
 enum class RecordingState {
-    /** Being recorded right now. */
+    /** Being recorded (or downloaded) right now. */
     RECORDING,
 
     /** Finished (stopped by the viewer or the stream ended). */
@@ -21,7 +22,9 @@ enum class RecordingState {
 /** One saved (or still running) recording. */
 class Recording(
     val id: String,
-    val file: File,
+    /** Where the video is (see [MediaBackend]); also the address the player opens. */
+    val location: String,
+    val extension: String,
     val channelId: String,
     val countryCode: String,
     val channelName: String,
@@ -33,20 +36,22 @@ class Recording(
     /** Why it ended ([StopReason] name), null while recording. */
     val reason: String?,
 ) {
-    val isPlayable: Boolean get() = bytes > 0L && file.isFile
+    val isPlayable: Boolean get() = bytes > 0L
 }
 
 /**
- * Where recordings live: one media file plus a small ".properties" file next to it with the channel, the start
- * time and so on. The list is built by scanning that folder, so there is no database to get out of step.
- * Pure JVM (no Android classes) so it can be unit-tested.
+ * Where recordings live. The video itself is kept by a [MediaBackend] (the phone's Movies folder, so it does not
+ * count as app data); next to it, in the app's private [dir], each recording has a small ".properties" file with
+ * the channel, the start time and so on. The list is built by scanning that folder, so there is no database to
+ * get out of step. Pure JVM (no Android classes) so it can be unit-tested.
  */
-class RecordingStore(private val dir: File) {
+class RecordingStore(private val dir: File, private val media: MediaBackend) {
     init {
         dir.mkdirs()
     }
 
-    /** Creates an empty recording file and its description. The caller then writes the video into [Recording.file]. */
+    /** Creates an empty recording and its description. The caller then writes the video into [open]. */
+    @Synchronized
     fun create(
         channelId: String,
         countryCode: String,
@@ -59,17 +64,28 @@ class RecordingStore(private val dir: File) {
         val base = baseName(channelName, startedAtMs)
         var id = base
         var n = 2
-        while (File(dir, "$id.$extension").exists() || sidecar(id).exists()) id = "$base-${n++}"
-        val file = File(dir, "$id.$extension")
-        if (!file.createNewFile()) throw IOException("Could not create ${file.name}")
-        val rec = Recording(id, file, channelId, countryCode, channelName, logo, startedAtMs, 0L, 0L, RecordingState.RECORDING, null)
-        write(rec)
+        while (sidecar(id).exists()) id = "$base-${n++}"
+        val location = media.create(id, extension)
+        val rec = Recording(id, location, extension, channelId, countryCode, channelName, logo, startedAtMs, 0L, 0L, RecordingState.RECORDING, null)
+        try {
+            write(rec)
+        } catch (e: IOException) {
+            media.delete(location)
+            throw e
+        }
         return rec
     }
 
+    /** The stream to write the video into ([append] continues a partly written recording). */
+    @Throws(IOException::class)
+    fun open(rec: Recording, append: Boolean = false): OutputStream = media.openOutput(rec.location, append)
+
+    /** Bytes of video stored so far (0 if the item is gone). */
+    fun size(rec: Recording): Long = media.size(rec.location).coerceAtLeast(0L)
+
     /** Remembers progress (so a crash loses at most a few seconds of the information, never the video). */
     fun update(rec: Recording, durationMs: Long, bytes: Long) {
-        write(Recording(rec.id, rec.file, rec.channelId, rec.countryCode, rec.channelName, rec.logo, rec.startedAtMs, durationMs, bytes, RecordingState.RECORDING, null))
+        write(copy(rec, durationMs, bytes, RecordingState.RECORDING, null))
     }
 
     /**
@@ -81,7 +97,8 @@ class RecordingStore(private val dir: File) {
             delete(rec.id)
             return null
         }
-        val done = Recording(rec.id, rec.file, rec.channelId, rec.countryCode, rec.channelName, rec.logo, rec.startedAtMs, durationMs, bytes, RecordingState.DONE, reason.name)
+        media.publish(rec.location)
+        val done = copy(rec, durationMs, bytes, RecordingState.DONE, reason.name)
         write(done)
         return done
     }
@@ -104,20 +121,25 @@ class RecordingStore(private val dir: File) {
 
     fun get(id: String, activeId: String? = null): Recording? = read(id, sidecar(id), activeId)
 
+    /** Removes the video and its description. True when the video is gone (it may stay if another app owns it). */
     fun delete(id: String): Boolean {
-        // Everything called "<id>.<something>": the video, its description and a half-written description.
-        var ok = true
-        for (f in dir.listFiles { f -> f.name.startsWith("$id.") }.orEmpty()) ok = f.delete() && ok
-        return ok
+        val props = load(sidecar(id))
+        val gone = props?.let { media.delete(locationOf(it)) } ?: true
+        sidecar(id).delete()
+        File(dir, "$id$META_SUFFIX.tmp").delete()
+        return gone
     }
 
     fun totalBytes(): Long = list().sumOf { it.bytes }
 
     /** Free space on the storage that holds the recordings. */
-    fun freeBytes(): Long = dir.usableSpace
+    fun freeBytes(): Long = media.freeBytes()
 
     // ---- files ---------------------------------------------------------------------------------------------
     private fun sidecar(id: String) = File(dir, "$id$META_SUFFIX")
+
+    private fun copy(rec: Recording, durationMs: Long, bytes: Long, state: RecordingState, reason: String?) =
+        Recording(rec.id, rec.location, rec.extension, rec.channelId, rec.countryCode, rec.channelName, rec.logo, rec.startedAtMs, durationMs, bytes, state, reason)
 
     private fun write(rec: Recording) {
         val p = Properties()
@@ -125,7 +147,8 @@ class RecordingStore(private val dir: File) {
         p.setProperty("cc", rec.countryCode)
         p.setProperty("name", rec.channelName)
         p.setProperty("logo", rec.logo)
-        p.setProperty("file", rec.file.name)
+        p.setProperty("location", rec.location)
+        p.setProperty("ext", rec.extension)
         p.setProperty("startedAt", rec.startedAtMs.toString())
         p.setProperty("durationMs", rec.durationMs.toString())
         p.setProperty("bytes", rec.bytes.toString())
@@ -141,7 +164,7 @@ class RecordingStore(private val dir: File) {
         }
     }
 
-    private fun read(id: String, meta: File, activeId: String?): Recording? {
+    private fun load(meta: File): Properties? {
         if (!meta.isFile) return null
         val p = Properties()
         try {
@@ -151,25 +174,38 @@ class RecordingStore(private val dir: File) {
         } catch (e: IllegalArgumentException) {
             return null // malformed escape sequence
         }
-        val file = File(dir, p.getProperty("file") ?: return null)
-        if (!file.isFile) return null
+        return p
+    }
+
+    /** Recordings of version 8 name a file inside [dir] ("file"); newer ones carry the full address. */
+    private fun locationOf(p: Properties): String =
+        p.getProperty("location") ?: File(dir, p.getProperty("file") ?: "?").toURI().toString()
+
+    private fun read(id: String, meta: File, activeId: String?): Recording? {
+        val p = load(meta) ?: return null
+        val location = locationOf(p)
+        val size = media.size(location)
+        if (size < 0L) return null
         val done = p.getProperty("state") == "done"
         val state = when {
             done -> RecordingState.DONE
             id == activeId -> RecordingState.RECORDING
             else -> RecordingState.INTERRUPTED
         }
+        // A cut-off recording is complete as it is: let the gallery see it too.
+        if (state == RecordingState.INTERRUPTED) media.publish(location)
         return Recording(
             id = id,
-            file = file,
+            location = location,
+            extension = p.getProperty("ext") ?: location.substringAfterLast('.', "ts").takeIf { it.length in 2..4 } ?: "ts",
             channelId = p.getProperty("channelId", ""),
             countryCode = p.getProperty("cc", ""),
             channelName = p.getProperty("name", id),
             logo = p.getProperty("logo", ""),
-            startedAtMs = p.getProperty("startedAt")?.toLongOrNull() ?: file.lastModified(),
+            startedAtMs = p.getProperty("startedAt")?.toLongOrNull() ?: 0L,
             durationMs = p.getProperty("durationMs")?.toLongOrNull() ?: 0L,
-            // The file itself is the truth for its size (a recording in progress is bigger than the last note).
-            bytes = file.length(),
+            // The stored item is the truth for its size (a recording in progress is bigger than the last note).
+            bytes = size,
             state = state,
             reason = p.getProperty("reason"),
         )
@@ -203,6 +239,7 @@ object RecordingFormat {
     fun note(rec: Recording): String? = when {
         rec.state == RecordingState.INTERRUPTED -> "Cut short when the app closed"
         rec.reason == StopReason.NO_DATA.name -> "The channel stopped sending video"
+        rec.reason == StopReason.PHONE_AWAY.name -> "The phone was offline for more than 30 minutes"
         rec.reason == StopReason.STORAGE_FULL.name -> "Stopped: storage almost full"
         rec.reason == StopReason.TIME_LIMIT.name -> "Stopped: longest recording time"
         rec.reason == StopReason.ERROR.name -> "Stopped because of an error"

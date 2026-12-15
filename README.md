@@ -69,26 +69,41 @@ Logic: `player/ClapDetector.kt` (pure, unit-tested), `ClapListener.kt` (micropho
 Logic: `PlaybackManager` (`applyCushion`, network callback), `player/TimeShift.cushionBackMs` and `player/OfflineNote.kt` (unit-tested).
 
 **Recording** – the red dot in the bottom row of the player (inline and full screen) records the channel that is playing. It is **not** a screen
-recording: the app downloads the channel's own video stream and saves it as a file inside the app, so the saved picture is always the clean video,
+recording: the recorder downloads the channel's own video stream and saves it as a file, so the saved picture is always the clean video,
 whether it was being watched inline, full screen, in the floating (picture-in-picture) window, or not looked at at all.
-- Tap the red dot to start, the red square to stop. A red `REC 1:25 · 12.4 MB` pill shows while it runs. Recording goes on when you switch channels,
-  press Home, turn the screen off or swipe the app away: a notification (with a **Stop** button) keeps it alive. One recording at a time; starting another
-  one stops (and saves) the first.
+- Tap the red dot and choose **On this phone** or **On the server**; tap the red square to stop. A red `REC 1:25 · 12.4 MB` pill shows while it runs
+  (`REC server ...` for a server recording). Recording belongs to the channel it was started on and goes on when you switch channels, pause or switch off
+  the picture, press Home, turn the screen off or swipe the app away: a notification (with a **Stop** button) keeps it alive. One recording at a time;
+  starting another one stops (and saves) the first.
 - It starts at the picture you are looking at (if you are a minute behind live, the recording starts a minute back) and records the same quality as the picture
   (Settings -> Recording: same as the picture / best available / data saver, max 480p).
+- **On this phone**: the phone must stay online. The file is saved in the phone's own storage, folder `Movies/OpenTV` (audio-only: `Music/OpenTV`), so it
+  shows up in the gallery / file manager, does not grow the app's data, and stays when the app is uninstalled. Android 10+ needs no storage permission for this
+  (MediaStore); on older versions the file goes to the app's folder on the shared storage. Only a small note per recording is kept inside the app.
+- **On the server**: the app sends the channel address to the recorder server (`server/`, on Render). The server records it and keeps recording while the phone is
+  offline. While the phone is online it checks in every 15 s; if the phone has not been online for **30 minutes** the server stops by itself and keeps what it
+  has; if the phone is back earlier, the recording simply goes on until you stop it. After a stop (or when the phone finds a finished job) the file is downloaded
+  into `Movies/OpenTV` (resumable, also from a later app start) and then removed from the server. Pending server jobs are listed at the top of **Recordings**
+  (retry / discard). If Stop was pressed while the phone was offline and the phone only returns after the server gave up, the file is trimmed to where you stopped.
+  The access code is asked once (stored only on the phone, not in the app or this repository). The server address is `recorder-url.txt` (first `https://` line),
+  built into the app; empty = the server option is greyed out.
 - Home -> **Recordings** lists them (channel, date, length, size; delete with confirmation). Tapping one opens the **clean full-screen player**: landscape,
   immersive, no data readout, no LIVE/quality badges, no pills. Tap shows the controls (play/pause, +-10 s, seek bar, picture-in-picture, screen size),
   double-tap the left/right half skips 10 s, and they fade out after a few seconds. Back leaves the recording.
 - It downloads its own copy of the stream, so while you watch *and* record, the channel's data is used twice. Recordings are big (roughly 0.5-2 GB per hour
-  depending on the channel) and are kept in the app's private storage, outside Android backups; they go when the app is uninstalled. Recording stops by
-  itself (what was saved is kept) when the phone is almost out of storage (under 300 MB free), the channel stops sending video for 90 s, the stream ends
-  or after 5.5 hours.
+  depending on the channel). Recording stops by itself (what was saved is kept) when the phone is almost out of storage (under 300 MB free), the channel stops
+  sending video for 90 s, the stream ends or after 5.5 hours.
 - Supported: HLS (`.m3u8`, live or finished, including AES-128 encrypted streams and fMP4) and direct video streams. **Not supported**: DASH (`.mpd`),
-  HLS with a separate audio playlist, and copy-protected (DRM / SAMPLE-AES) streams: the button then says why. Files are `.ts` (seekable) or `.mp4`
-  (fragmented MP4 recordings play, but skipping may not work).
+  HLS with a separate audio playlist (local recording only), and copy-protected (DRM / SAMPLE-AES) streams: the button then says why. Files are `.ts` (seekable)
+  or `.mp4` (fragmented MP4 recordings play, but skipping may not work).
+- Free-Render honesty: the free server sleeps after 15 minutes without a request (a pinger, `server/keepalive.gs`, prevents that, but it is not a guarantee),
+  restarts erase the files on it (download soon), the free workspace has about 5 GB/month outbound traffic (every phone download counts), and a channel that
+  is blocked for the server's country cannot be recorded there. Only record what you are allowed to keep.
 Logic: `record/Hls.kt` (playlist reader), `record/StreamRecorder.kt` (the downloader; start-point, retries, encryption, stall/storage/time limits),
-`record/RecordingStore.kt` (files + small `.properties` notes next to each), `record/RecordingManager.kt` and `RecordingService.kt` (background service and
-notification), `ui/RecordingScreens.kt`. The pure parts (about 80 tests, including a real local web server) run in the normal unit tests.
+`record/MediaBackend.kt` + `PhoneStorage.kt` (where files live), `record/RecordingStore.kt` (files + small `.properties` notes), `record/ServerClient.kt`,
+`ServerWorker.kt` (live part: heartbeat, offline, stop), `ServerSync.kt` (download + saved job list), `record/RecordingManager.kt` and `RecordingService.kt`
+(background service and notification), `ui/RecordChooser.kt`, `ui/RecordingScreens.kt`. The server is `server/server.py` (Python standard library + ffmpeg,
+`render.yaml` at the repository root, see `server/README.md`). The pure parts (about 130 tests, including real local web servers) run in the normal unit tests.
 
 **Screen size / aspect-ratio toggle** – the button in the bottom-right corner of the player controls cycles
 **Fit to Screen → Fill / Crop → Stretch → 100% Original Size** and briefly shows the mode name in a toast
@@ -117,7 +132,7 @@ text and ticks over the picture (inline it replaces the channel list below the v
 opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
 in the app without asking, see "Open web links in the app" below.
 
-Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording), `data/` (JSON repository,
+Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording), `server/` (recorder server for Render), `data/` (JSON repository,
 prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
 
 **Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now

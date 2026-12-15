@@ -127,9 +127,11 @@ import com.opentv.app.player.OfflineNote
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.player.TimeShift
 import com.opentv.app.player.VideoLayout
+import com.opentv.app.record.RecordMode
 import com.opentv.app.record.RecordQuality
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingManager
+import com.opentv.app.record.ServerPhase
 import com.opentv.app.ui.theme.Accent
 import com.opentv.app.ui.theme.Glass
 import kotlinx.coroutines.delay
@@ -389,19 +391,20 @@ private fun VideoStage(
         pendingRecord?.invoke()
         pendingRecord = null
     }
-    fun toggleRecord() {
+    var showChooser by remember { mutableStateOf(false) }
+
+    fun beginRecording(mode: RecordMode) {
         val ch = pm.channel ?: return
-        if (recorder.isRecording(ch.id)) {
-            recorder.stop()
-            ui.poke()
-            return
-        }
         val url = pm.currentStreamUrl ?: return
         val height = pm.videoHeight
         val behind = pm.behindLiveMs
         val begin = {
-            recorder.start(ch, url, height, behind)
-            ui.hud = Hud("Recording started", "Find it under Recordings on the home screen", holdMs = 2600L)
+            recorder.start(ch, url, height, behind, mode)
+            ui.hud = if (mode == RecordMode.SERVER) {
+                Hud("Recording on the server", "It keeps going even if your phone goes offline", holdMs = 2600L)
+            } else {
+                Hud("Recording started", "Saved in the Movies/OpenTV folder of your phone", holdMs = 2600L)
+            }
             ui.poke()
         }
         if (recorder.shouldAskNotificationPermission()) {
@@ -411,6 +414,28 @@ private fun VideoStage(
         } else {
             begin()
         }
+    }
+
+    fun toggleRecord() {
+        val ch = pm.channel ?: return
+        if (recorder.isRecording(ch.id)) {
+            recorder.stop()
+            ui.poke()
+            return
+        }
+        if (pm.currentStreamUrl == null) return
+        showChooser = true // "On this phone" or "On the server"
+    }
+
+    if (showChooser) {
+        RecordChooserDialog(
+            recorder = recorder,
+            onDismiss = { showChooser = false },
+            onChoose = { mode ->
+                showChooser = false
+                beginRecording(mode)
+            },
+        )
     }
 
     Box(modifier.background(Color.Black).clipToBounds()) {
@@ -728,8 +753,15 @@ private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modif
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).background(RecordRed.copy(alpha = dotAlpha), CircleShape))
+        val where = if (live.mode == RecordMode.SERVER) "REC server " else "REC "
+        val phase = when (recorder.serverPhase) {
+            ServerPhase.STARTING -> " · starting"
+            ServerPhase.OFFLINE -> " · phone offline, server keeps recording"
+            ServerPhase.UNREACHABLE -> " · server not answering"
+            else -> ""
+        }
         Text(
-            "REC " + RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes) +
+            where + RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes) + phase +
                 if (elsewhere) " · ${live.channelName}" else "",
             Modifier.padding(start = 6.dp),
             color = Color.White,

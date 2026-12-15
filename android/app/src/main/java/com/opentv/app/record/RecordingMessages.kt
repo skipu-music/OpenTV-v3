@@ -21,5 +21,8 @@ object RecordingMessages {
         StopReason.ERROR ->
             if (saved) "Recording stopped because of an error. What was recorded is saved"
             else "Recording failed" + (detail?.let { ": $it" } ?: "")
+        StopReason.PHONE_AWAY ->
+            if (saved) "The phone was offline for more than 30 minutes, so the server stopped. The recording is saved"
+            else "Nothing was recorded"
     }
 }

@@ -1,0 +1,21 @@
+# Render Blueprint for the OpenTV recorder (keys checked against
+# https://render.com/docs/blueprint-spec). Repo root = this file's directory.
+services:
+  - type: web
+    name: opentv-recorder
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /ping
+    # Only redeploy when the recorder changes: a redeploy restarts the service
+    # and wipes recordings, so Android-only commits must not trigger one.
+    buildFilter:
+      paths:
+        - server/**
+    envVars:
+      # Secret: Render asks for the value in the dashboard when the Blueprint
+      # is first created. It is never stored in this repo. Use 16+ characters.
+      - key: ACCESS_CODE
+        sync: false

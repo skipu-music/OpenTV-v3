@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -67,6 +68,8 @@ import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.DataUsage
 import com.opentv.app.player.VideoLayout
+import com.opentv.app.record.PendingJob
+import com.opentv.app.record.ServerPhase
 import com.opentv.app.record.Recording
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingState
@@ -87,6 +90,7 @@ fun RecordingsScreen(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
     val recorder = vm.recorder
     var toDelete by remember { mutableStateOf<Recording?>(null) }
+    var toDiscard by remember { mutableStateOf<PendingJob?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { recorder.refresh() }
@@ -94,6 +98,7 @@ fun RecordingsScreen(vm: MainViewModel) {
     LaunchedEffect(recorder.notice) { recorder.consumeNotice()?.let { message = it } }
 
     val list = recorder.recordings
+    val jobs = recorder.serverJobs
     val live = recorder.current
 
     Column(Modifier.fillMaxSize()) {
@@ -125,11 +130,11 @@ fun RecordingsScreen(vm: MainViewModel) {
             )
         }
 
-        if (list.isEmpty()) {
+        if (list.isEmpty() && jobs.isEmpty()) {
             Text(
-                "No recordings yet.\n\nWhile a channel plays, tap the red dot at the bottom of the picture. " +
-                    "The channel is saved inside the app, even when the app is in the background, and you can watch it " +
-                    "here later on a clean full screen.",
+                "No recordings yet.\n\nWhile a channel plays, tap the red dot at the bottom of the picture and choose " +
+                    "where to record. Recordings are saved in the Movies/OpenTV folder of your phone, not inside the app, " +
+                    "even when the app is in the background, and you can watch them here later on a clean full screen.",
                 Modifier.padding(24.dp),
                 color = cs.onSurfaceVariant,
             )
@@ -147,6 +152,23 @@ fun RecordingsScreen(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // Recordings made on the server that are still running or not on the phone yet.
+                items(jobs, key = { "server-" + it.id }) { job ->
+                    val download = recorder.downloading?.takeIf { it.jobId == job.id }
+                    ServerJobRow(
+                        job = job,
+                        isLive = recorder.isLive(job),
+                        liveStatus = recorder.serverStatus,
+                        livePhase = recorder.serverPhase,
+                        liveDuration = recorder.durationMs,
+                        liveBytes = recorder.bytes,
+                        download = download,
+                        showLogo = !vm.playback.dataSaver,
+                        onStop = { recorder.stop() },
+                        onRetry = { recorder.retryServerJob(job) },
+                        onDelete = { toDiscard = job },
+                    )
+                }
                 items(list, key = { it.id }) { rec ->
                     val isActive = live != null && rec.state == RecordingState.RECORDING
                     RecordingRow(
@@ -162,6 +184,26 @@ fun RecordingsScreen(vm: MainViewModel) {
                 }
             }
         }
+    }
+
+    toDiscard?.let { job ->
+        AlertDialog(
+            onDismissRequest = { toDiscard = null },
+            title = { Text("Delete this server recording?") },
+            text = {
+                Text(
+                    "${job.name} will be removed from the server and will not be saved on your phone. " +
+                        "This cannot be undone.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    recorder.discardServerJob(job)
+                    toDiscard = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { toDiscard = null }) { Text("Cancel") } },
+        )
     }
 
     toDelete?.let { rec ->
@@ -182,6 +224,87 @@ fun RecordingsScreen(vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** A recording that is made on the server: running now, waiting to be saved on the phone, or being downloaded. */
+@Composable
+private fun ServerJobRow(
+    job: PendingJob,
+    isLive: Boolean,
+    liveStatus: String?,
+    livePhase: ServerPhase?,
+    liveDuration: Long,
+    liveBytes: Long,
+    download: com.opentv.app.record.DownloadInfo?,
+    showLogo: Boolean,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ref = ChannelRef(job.countryCode, job.channelId, job.name, job.logo)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .cardStyle(selected = isLive)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChannelLogo(ref, showLogo)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(job.name, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text(
+                "On the server · " + RecordingFormat.dateTime(job.startedAtMs),
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+            when {
+                isLive -> {
+                    Text(
+                        "● Recording on the server · ${RecordingFormat.duration(liveDuration)} · ${DataUsage.format(liveBytes)}",
+                        color = RecordingRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (livePhase != null && livePhase != ServerPhase.RECORDING && liveStatus != null) {
+                        Text(liveStatus, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 3)
+                    }
+                }
+                download != null -> {
+                    val percent = if (download.total > 0L) " · ${(download.bytes * 100 / download.total).coerceIn(0L, 100L)}%" else ""
+                    Text(
+                        "Saving to your phone$percent (${DataUsage.format(download.bytes)} of ${DataUsage.format(download.total)})",
+                        color = cs.onSurface,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                    )
+                }
+                else -> Text(
+                    job.status ?: "Waiting to be saved on your phone",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                )
+            }
+        }
+        when {
+            isLive -> IconButton(onClick = onStop) {
+                Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)
+                }
+            }
+            else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!job.dead && download == null) {
+                    IconButton(onClick = onRetry) { Icon(Icons.Filled.Download, "Save on the phone now", tint = cs.onSurfaceVariant) }
+                }
+                if (download == null) {
+                    IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, "Delete server recording", tint = cs.onSurfaceVariant) }
+                }
+            }
+        }
     }
 }
 

@@ -1,0 +1,281 @@
+package com.opentv.app.record
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.io.OutputStream
+
+fun fakeJob(
+    id: String = "job1",
+    state: String = ServerJob.RECORDING,
+    reason: String? = null,
+    detail: String? = null,
+    durationMs: Long = 0L,
+    bytes: Long = 0L,
+    awayLeftMs: Long? = 30 * 60_000L,
+) = ServerJob(id, state, reason, detail, durationMs, bytes, 30 * 60_000L, if (state == ServerJob.DONE || state == ServerJob.FAILED) null else awayLeftMs, "ts")
+
+/** A scripted server: every call goes to a lambda the test can change. */
+class FakeApi : ServerApi {
+    var onCreate: () -> ServerJob = { fakeJob() }
+    var onGet: (Int) -> ServerJob = { fakeJob() }
+    var onStop: (Long?) -> ServerJob = { fakeJob(state = ServerJob.DONE, reason = "USER", bytes = 10) }
+    var onDownload: (Long, OutputStream) -> DownloadResult = { from, _ -> DownloadResult(from, from) }
+    val calls = ArrayList<String>()
+    var getCount = 0
+    var createCount = 0
+    var stopKeep: Long? = null
+
+    override fun info() = ServerInfo(1L, 0, 2)
+    override fun create(request: ServerRequest): ServerJob {
+        calls += "create"
+        createCount++
+        return onCreate()
+    }
+    override fun get(id: String): ServerJob {
+        calls += "get"
+        return onGet(getCount++)
+    }
+    override fun stop(id: String, keepMs: Long?): ServerJob {
+        calls += "stop"
+        stopKeep = keepMs
+        return onStop(keepMs)
+    }
+    override fun delete(id: String) {
+        calls += "delete"
+    }
+    override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
+        calls += "download@$from"
+        return onDownload(from, out)
+    }
+}
+
+class ServerWorkerTest {
+    private val request = ServerRequest("https://x/y.m3u8", "SAME", 720, "Zee Bangla", "zee")
+
+    private class Seen {
+        val phases = ArrayList<ServerPhase>()
+        val awayLeft = ArrayList<Long?>()
+        var created: ServerJob? = null
+    }
+
+    private class Setup(val api: FakeApi, val clock: FakeClock = FakeClock()) {
+        val seen = Seen()
+        var online: () -> Boolean = { true }
+        var cancelAt = Long.MAX_VALUE
+        var wallStart = 1_000_000_000L
+
+        fun worker() = ServerWorker(
+            api, clock, { wallStart + clock.t }, { online() }, { clock.t >= cancelAt },
+            object : ServerListener {
+                override fun onCreated(job: ServerJob) {
+                    seen.created = job
+                }
+                override fun onUpdate(phase: ServerPhase, job: ServerJob?, awayLeftMs: Long?) {
+                    seen.phases += phase
+                    seen.awayLeft += awayLeftMs
+                }
+            },
+        )
+    }
+
+    @Test
+    fun recordsUntilTheViewerStopsThenStopsTheServer() {
+        val s = Setup(FakeApi())
+        s.cancelAt = 2 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertEquals("job1", s.seen.created?.id)
+        assertEquals(ServerJob.DONE, r.job?.state)
+        assertNull("a stop that arrives at once needs no trimming", s.api.stopKeep)
+        assertTrue("it told the server again and again that the phone is there", s.api.getCount >= 6)
+        assertTrue(s.api.calls.first() == "create" && s.api.calls.last() == "stop")
+        assertEquals(ServerPhase.STARTING, s.seen.phases.first())
+        assertTrue(s.seen.phases.drop(1).all { it == ServerPhase.RECORDING })
+    }
+
+    @Test
+    fun phoneGoingOfflineChangesNothingForTheRecordingAndCountsDown() {
+        val api = FakeApi()
+        val s = Setup(api)
+        // offline from minute 1 to minute 11
+        s.online = { s.clock.t !in 60_000L until 11 * 60_000L }
+        api.onGet = { _ ->
+            if (!s.online()) throw IOException("no route to host")
+            fakeJob(awayLeftMs = 30 * 60_000L)
+        }
+        s.cancelAt = 20 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        val offline = s.seen.awayLeft.indices.filter { s.seen.phases[it] == ServerPhase.OFFLINE }
+        assertTrue("it noticed being offline", offline.size > 10)
+        val lefts = offline.map { s.seen.awayLeft[it]!! }
+        assertEquals("countdown never goes up", lefts.sortedDescending(), lefts)
+        assertTrue("countdown runs from about 30 minutes", lefts.first() in 25 * 60_000L..30 * 60_000L)
+        assertTrue("and down to about 20 minutes after 10 offline minutes", lefts.last() in 18 * 60_000L..21 * 60_000L)
+        assertEquals("it is back to normal when the internet returns", ServerPhase.RECORDING, s.seen.phases.last())
+    }
+
+    @Test
+    fun returningWithinThirtyMinutesKeepsRecordingUntilStopped() {
+        val api = FakeApi()
+        val s = Setup(api)
+        s.online = { s.clock.t !in 60_000L until 25 * 60_000L }
+        api.onGet = { _ -> if (!s.online()) throw IOException("offline") else fakeJob(durationMs = s.clock.t, bytes = s.clock.t) }
+        s.cancelAt = 40 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertTrue("still recording after the return", api.calls.last() == "stop")
+    }
+
+    @Test
+    fun serverGivingUpBecausePhoneWasAwayTooLongIsReportedWhenThePhoneReturns() {
+        val api = FakeApi()
+        val s = Setup(api)
+        s.online = { s.clock.t !in 60_000L until 50 * 60_000L }
+        api.onGet = { _ ->
+            when {
+                !s.online() -> throw IOException("offline")
+                s.clock.t < 60_000L -> fakeJob()
+                else -> fakeJob(state = ServerJob.DONE, reason = "PHONE_AWAY", durationMs = 31 * 60_000L, bytes = 500_000_000L)
+            }
+        }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.ENDED_BY_SERVER, r.how)
+        assertEquals("PHONE_AWAY", r.job?.reason)
+        assertEquals(500_000_000L, r.job?.bytes)
+        assertFalse("no stop call is needed", api.calls.contains("stop"))
+    }
+
+    @Test
+    fun aSleepingServerIsGivenTimeToWakeUp() {
+        val api = FakeApi()
+        val s = Setup(api)
+        var attempts = 0
+        api.onCreate = {
+            attempts++
+            when (attempts) {
+                1 -> throw IOException("read timed out")
+                2 -> throw ServerException(503, "http_503", null)
+                else -> fakeJob()
+            }
+        }
+        s.cancelAt = 3 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(3, api.createCount)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertEquals(ServerPhase.STARTING, s.seen.phases.first())
+    }
+
+    @Test
+    fun givesUpWhenTheServerNeverWakesUp() {
+        val api = FakeApi()
+        val s = Setup(api)
+        api.onCreate = { throw IOException("timeout") }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.FAILED, r.how)
+        assertNull(r.job)
+        assertTrue(r.message!!.contains("Could not reach the server"))
+        assertTrue("it tried for a few minutes, not forever", s.clock.t in ServerWorker.CREATE_BUDGET_MS..ServerWorker.CREATE_BUDGET_MS + 10_000L)
+    }
+
+    @Test
+    fun errorsFromTheServerGiveClearSentences() {
+        val cases = listOf(
+            ServerException(401, "unauthorized", null) to ServerMessages.UNAUTHORIZED,
+            ServerException(429, "busy", null) to "The server is already recording two channels. Try again later",
+            ServerException(400, "forbidden_address", null) to "The server cannot record this channel (its address is not allowed)",
+            ServerException(507, "disk_full", null) to "The server is out of space",
+            ServerException(400, "bad_request", "Bad url") to "Bad url",
+            ServerException(418, "teapot", null) to "The server answered with an error (418)",
+        )
+        for ((error, sentence) in cases) {
+            val api = FakeApi()
+            api.onCreate = { throw error }
+            val r = Setup(api).worker().run(request, 0L)
+            assertEquals(LiveResult.How.FAILED, r.how)
+            assertEquals(sentence, r.message)
+            assertEquals("no pointless retries for ${error.error}", 1, api.createCount)
+        }
+    }
+
+    @Test
+    fun startingWithoutInternetFailsAtOnce() {
+        val api = FakeApi()
+        val s = Setup(api)
+        s.online = { false }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.FAILED, r.how)
+        assertEquals("No internet connection", r.message)
+        assertEquals(0, api.createCount)
+    }
+
+    @Test
+    fun stoppingBeforeTheServerAnsweredCancelsCleanly() {
+        val api = FakeApi()
+        val s = Setup(api)
+        s.cancelAt = 0L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.CANCELLED_EARLY, r.how)
+        assertEquals(0, api.createCount)
+    }
+
+    @Test
+    fun aServerThatForgotTheJobIsReported() {
+        val api = FakeApi()
+        val s = Setup(api)
+        api.onGet = { n -> if (n < 3) fakeJob() else throw ServerException(404, "not_found", null) }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.LOST, r.how)
+    }
+
+    @Test
+    fun aWrongCodeMidRecordingEndsTheLivePartButKeepsTheJob() {
+        val api = FakeApi()
+        val s = Setup(api)
+        api.onGet = { n -> if (n < 2) fakeJob() else throw ServerException(401, "unauthorized", null) }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.FAILED, r.how)
+        assertEquals("job1", r.job?.id)
+        assertEquals(ServerMessages.UNAUTHORIZED, r.message)
+    }
+
+    @Test
+    fun aStopThatCannotBeDeliveredIsRememberedWithTheLengthToKeep() {
+        val api = FakeApi()
+        val s = Setup(api)
+        api.onStop = { throw IOException("offline") }
+        s.cancelAt = 10 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOP_PENDING, r.how)
+        val elapsed = s.clock.t // the wall clock moved with the virtual clock
+        assertEquals(elapsed + ServerWorker.SLACK_MS, r.keepMs)
+        assertTrue("about ten minutes plus the slack", r.keepMs!! in 10 * 60_000L..11 * 60_000L)
+    }
+
+    @Test
+    fun aJobThatIsAlreadyRunningIsContinuedWithoutCreatingANewOne() {
+        val api = FakeApi()
+        val s = Setup(api)
+        s.cancelAt = 60_000L
+        val r = s.worker().run(request, s.wallStart, existing = fakeJob(id = "old"))
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertEquals(0, api.createCount)
+        assertNull(s.seen.created)
+        assertNotNull(r.job)
+    }
+
+    @Test
+    fun theServerEndingOnItsOwnEndsTheLivePart() {
+        val api = FakeApi()
+        val s = Setup(api)
+        api.onGet = { n -> if (n < 4) fakeJob() else fakeJob(state = ServerJob.DONE, reason = "ENDED", bytes = 99, durationMs = 70_000) }
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.ENDED_BY_SERVER, r.how)
+        assertEquals("ENDED", r.job?.reason)
+    }
+}

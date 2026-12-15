@@ -103,6 +103,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .collect { clap.sync(it) }
         }
         recorder.refresh()
+        recorder.resume() // server recordings that are still running or still to be saved on the phone
         // Anonymous install statistics: at most once a day, silently, and only if the owner set them up.
         viewModelScope.launch { stats.reportIfDue() }
         viewModelScope.launch {

@@ -422,7 +422,8 @@ class PlaybackManager(
         filePositionMs = 0L
         fileDurationMs = rec.durationMs
         fileSeekable = true
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(rec.file)))
+        // The location is a file address (older recordings) or an item in the phone's Movies folder.
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(rec.location)))
         player.prepare()
         player.playWhenReady = true
     }

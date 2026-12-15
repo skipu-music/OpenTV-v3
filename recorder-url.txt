@@ -1,0 +1,4 @@
+# Address of the OpenTV recorder server on Render, for example
+#   https://opentv-recorder-xxxx.onrender.com
+# Put it on the first line that starts with https://  (see server/README.md).
+# Empty (only comments) = the "Record on server" choice is switched off in the app.

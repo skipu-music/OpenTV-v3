@@ -5,7 +5,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -15,24 +18,39 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.opentv.app.BuildConfig
 import com.opentv.app.data.Channel
 import com.opentv.app.data.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Collections
+
+/** Where a recording is made. */
+enum class RecordMode {
+    /** On this phone: the phone downloads the channel itself (needs internet the whole time). */
+    LOCAL,
+
+    /** On the recorder server: it carries on even when the phone has no internet; the phone fetches the file later. */
+    SERVER,
+}
+
+/** A recording being brought from the server to the phone. */
+class DownloadInfo(val jobId: String, val name: String, val bytes: Long, val total: Long)
 
 /**
- * Records channels (see [StreamRecorder]) and keeps the list of saved recordings.
+ * Records channels (see [StreamRecorder] for local recording, [ServerWorker] for the server) and keeps the list of
+ * saved recordings. Recordings are saved in the phone's own storage, not inside the app (see PhoneStorage.kt).
  *
  * One recording runs at a time. It lives in the app process, not in a screen: it carries on in the background
- * (a foreground service shows the "Recording..." notification), while the picture is shown inline, full screen
- * or in a floating window, and while the viewer switches to other channels.
+ * (a foreground service shows the notification), whatever the player is doing (playing, paused, stopped, another
+ * channel, app closed to the background).
  */
 class RecordingManager(context: Context) {
     private val app = context.applicationContext
@@ -40,15 +58,33 @@ class RecordingManager(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** Kept out of Android's backups (they would be far too big for one). */
-    val store = RecordingStore(File(app.noBackupFilesDir, "recordings"))
+    private val appFiles = File(app.noBackupFilesDir, "recordings")
+
+    /** New recordings go to the phone's Movies folder (Android 10+); older recordings stay where they are. */
+    val store = RecordingStore(
+        appFiles,
+        RoutingBackend(
+            if (Build.VERSION.SDK_INT >= 29) MediaStoreBackend(app)
+            else FileBackend(app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: appFiles),
+            listOf(FileBackend(appFiles)),
+        ),
+    )
 
     /** The channel being recorded right now (null = nothing is being recorded). */
-    class Live(val channelId: String, val channelName: String)
+    class Live(val channelId: String, val channelName: String, val mode: RecordMode)
 
     var current by mutableStateOf<Live?>(null); private set
     var bytes by mutableLongStateOf(0L); private set
     var durationMs by mutableLongStateOf(0L); private set
+
+    /** For a server recording: what is going on ("Phone offline: the server keeps recording ..."). */
+    var serverStatus by mutableStateOf<String?>(null); private set
+
+    /** The same in short, for the small "REC" pill. */
+    var serverPhase by mutableStateOf<ServerPhase?>(null); private set
+
+    /** Set while a recording is being brought from the server to the phone. */
+    var downloading by mutableStateOf<DownloadInfo?>(null); private set
 
     /** The saved recordings, newest first; refreshed by [refresh]. */
     var recordings by mutableStateOf<List<Recording>>(emptyList()); private set
@@ -58,12 +94,40 @@ class RecordingManager(context: Context) {
 
     var quality by mutableStateOf(RecordQuality.values()[prefs.recordQuality]); private set
 
-    private class Request(val channel: Channel, val url: String, val playingHeight: Int, val behindLiveMs: Long)
+    /** The recorder server's address was built into this app (recorder-url.txt). */
+    val serverConfigured: Boolean = BuildConfig.RECORDER_URL.isNotEmpty()
+
+    var hasServerCode by mutableStateOf(!prefs.serverCode.isNullOrEmpty()); private set
+
+    private val lock = Any()
+    private var pendingList: List<PendingJob> = PendingJobs.decode(prefs.serverJobs)
+
+    /** Recordings made on the server that are not on the phone yet. */
+    var serverJobs by mutableStateOf(pendingList); private set
+
+    private class Request(
+        val mode: RecordMode,
+        val channelId: String,
+        val countryCode: String,
+        val channelName: String,
+        val logo: String,
+        val url: String,
+        val playingHeight: Int,
+        val behindLiveMs: Long,
+        /** A job that is still running on the server (the app was closed and opened again). */
+        val adopt: ServerJob? = null,
+        val startedAtMs: Long = System.currentTimeMillis(),
+    )
 
     private var pending: Request? = null
     private var noticeAt = 0L
     private var job: Job? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var syncJob: Job? = null
+    private val liveAwake = Awake("OpenTV:recording")
+    private val downloadAwake = Awake("OpenTV:download")
+    private val discarded = Collections.synchronizedSet(HashSet<String>())
+    private val nextTry = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var lastProgressPost = 0L
 
     @Volatile
     private var stopRequested = false
@@ -74,15 +138,23 @@ class RecordingManager(context: Context) {
     @Volatile
     private var activeId: String? = null
 
+    /** Id of the server job the live recording belongs to. */
+    @Volatile
+    private var liveJobId: String? = null
+
     fun isRecording(channelId: String): Boolean = current?.channelId == channelId
+
+    /** True for the server recording that is running right now. */
+    fun isLive(job: PendingJob): Boolean = current?.mode == RecordMode.SERVER && job.id == liveJobId
 
     /**
      * Starts recording [channel] from [url] (the stream that is playing). [playingHeight] picks the same picture
-     * quality, [behindLiveMs] starts the recording at the picture the viewer sees. If another channel is being
+     * quality, [behindLiveMs] starts a local recording at the picture the viewer sees. If another channel is being
      * recorded it is stopped (and saved) first.
      */
-    fun start(channel: Channel, url: String, playingHeight: Int, behindLiveMs: Long) {
-        val request = Request(channel, url, playingHeight, behindLiveMs)
+    fun start(channel: Channel, url: String, playingHeight: Int, behindLiveMs: Long, mode: RecordMode = RecordMode.LOCAL) {
+        if (mode == RecordMode.SERVER && !(serverConfigured && hasServerCode)) return
+        val request = Request(mode, channel.id, channel.cc, channel.name, channel.logo, url, playingHeight, behindLiveMs)
         if (current != null) {
             pending = request
             stopCurrent()
@@ -114,6 +186,13 @@ class RecordingManager(context: Context) {
         return if (text != null && SystemClock.elapsedRealtime() - noticeAt < NOTICE_FRESH_MS) text else null
     }
 
+    private fun postNotice(text: String) {
+        main.post {
+            noticeAt = SystemClock.elapsedRealtime()
+            notice = text
+        }
+    }
+
     /**
      * Android 13+ shows the "Recording..." notification (and its Stop button) only with a permission.
      * It is asked for once, before the first recording; recording works either way.
@@ -130,33 +209,89 @@ class RecordingManager(context: Context) {
     /** Reads the list of recordings again (in the background). */
     fun refresh() {
         val active = activeId
-        scope.launch { recordings = withContext(Dispatchers.IO) { store.list(active) } }
+        scope.launch {
+            val all = withContext(Dispatchers.IO) { store.list(active) }
+            // A recording that is still being downloaded from the server is shown with the server jobs, not here.
+            val partial = snapshot().mapNotNull { it.recId }.toSet()
+            recordings = all.filter { it.id !in partial }
+        }
     }
 
     fun delete(rec: Recording) {
         if (rec.id == activeId) return
         scope.launch {
             withContext(Dispatchers.IO) { store.delete(rec.id) }
-            recordings = withContext(Dispatchers.IO) { store.list(activeId) }
+            refresh()
         }
+    }
+
+    /** Picks up unfinished business after the app was opened: server recordings still running or to be downloaded. */
+    fun resume() {
+        startSync()
+    }
+
+    // ---- the server's access code -----------------------------------------------------------------------------
+    /**
+     * Checks [code] with the server and, if it is accepted, remembers it. Returns null on success, otherwise a
+     * sentence for the viewer. May take about a minute while a sleeping free server wakes up.
+     */
+    suspend fun verifyServerCode(code: String): String? = withContext(Dispatchers.IO) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return@withContext "Enter the access code"
+        try {
+            ServerClient(BuildConfig.RECORDER_URL, clean).info()
+            prefs.serverCode = clean
+            main.post {
+                hasServerCode = true
+                startSync() // recordings that were waiting for a working code
+            }
+            null
+        } catch (e: ServerException) {
+            ServerMessages.forError(e)
+        } catch (e: IOException) {
+            "Could not reach the server. A free server needs about a minute to wake up: wait a little and try again"
+        }
+    }
+
+    private fun forgetServerCode() {
+        prefs.serverCode = null
+        main.post { hasServerCode = false }
+    }
+
+    private fun serverApi(): ServerApi? {
+        val code = prefs.serverCode
+        if (!serverConfigured || code.isNullOrEmpty()) return null
+        return ServerClient(BuildConfig.RECORDER_URL, code)
     }
 
     // ---- running a recording ------------------------------------------------------------------------------
     private fun launch(r: Request) {
         stopRequested = false
-        current = Live(r.channel.id, r.channel.name)
+        current = Live(r.channelId, r.channelName, r.mode)
         bytes = 0L
         durationMs = 0L
         activeId = null
-        acquireWakeLock()
+        serverStatus = if (r.mode == RecordMode.SERVER) "Starting the server (a sleeping server needs about a minute)" else null
+        serverPhase = if (r.mode == RecordMode.SERVER) ServerPhase.STARTING else null
+        liveJobId = r.adopt?.id
+        liveAwake.acquire(MAX_RECORDING_MS + 10 * 60_000L)
+        ensureService()
+        job = scope.launch {
+            if (r.mode == RecordMode.SERVER) {
+                val result = withContext(Dispatchers.IO) { runServer(r) }
+                serverFinished(r, result)
+            } else {
+                val (saved, outcome) = withContext(Dispatchers.IO) { runRecording(r) }
+                finished(saved, outcome)
+            }
+        }
+    }
+
+    private fun ensureService() {
         try {
             ContextCompat.startForegroundService(app, Intent(app, RecordingService::class.java))
         } catch (e: RuntimeException) {
-            // Not allowed right now: the recording still runs, it just may not survive in the background.
-        }
-        job = scope.launch {
-            val (saved, outcome) = withContext(Dispatchers.IO) { runRecording(r) }
-            finished(saved, outcome)
+            // Not allowed right now: the work still runs, it just may not survive in the background.
         }
     }
 
@@ -180,11 +315,18 @@ class RecordingManager(context: Context) {
                 r.url,
                 options,
                 RecordingSink { ext ->
-                    val rec = store.create(r.channel.id, r.channel.cc, r.channel.name, r.channel.logo, ext, System.currentTimeMillis())
+                    val rec = store.create(r.channelId, r.countryCode, r.channelName, r.logo, ext, System.currentTimeMillis())
                     created = rec
                     activeId = rec.id
                     main.post { refresh() }
-                    FileOutputStream(rec.file)
+                    try {
+                        store.open(rec)
+                    } catch (e: IOException) {
+                        store.delete(rec.id)
+                        activeId = null
+                        created = null
+                        throw e
+                    }
                 },
                 RecordListener { b, d ->
                     lastBytes = b
@@ -209,10 +351,10 @@ class RecordingManager(context: Context) {
         } catch (e: Exception) {
             // A bug here must never take the app down, and must not lose what was already saved.
             val c = created
-            RecordOutcome(StopReason.ERROR, c?.file?.length() ?: 0L, lastDuration, e.message, c?.file?.extension)
+            RecordOutcome(StopReason.ERROR, c?.let { store.size(it) } ?: 0L, lastDuration, e.message, c?.extension)
         } catch (e: OutOfMemoryError) {
             val c = created
-            RecordOutcome(StopReason.ERROR, c?.file?.length() ?: 0L, lastDuration, "Out of memory", c?.file?.extension)
+            RecordOutcome(StopReason.ERROR, c?.let { store.size(it) } ?: 0L, lastDuration, "Out of memory", c?.extension)
         }
         fetcher = null
         // Close the entry on this background thread too (a recording without any video is removed here).
@@ -232,43 +374,294 @@ class RecordingManager(context: Context) {
     /** Back on the main thread. */
     private fun finished(saved: Boolean, outcome: RecordOutcome) {
         val name = current?.channelName ?: ""
+        val message = RecordingMessages.forOutcome(outcome.reason, saved, outcome.detail, name)
+        cleanUpAfterRecording(message, notify = outcome.reason != StopReason.USER, name = name)
+    }
+
+    private fun cleanUpAfterRecording(message: String, notify: Boolean, name: String) {
         current = null
         bytes = 0L
         durationMs = 0L
+        serverStatus = null
+        serverPhase = null
         activeId = null
-        releaseWakeLock()
+        liveJobId = null
+        liveAwake.release()
         refresh()
-        val message = RecordingMessages.forOutcome(outcome.reason, saved, outcome.detail, name)
         noticeAt = SystemClock.elapsedRealtime()
         notice = message
-        if (outcome.reason != StopReason.USER) RecordingNotifications.finished(app, name, message)
+        if (notify) RecordingNotifications.finished(app, name, message)
         val next = pending
         pending = null
         if (next != null) launch(next)
+        startSync()
     }
 
-    // ---- keep the phone awake while recording ---------------------------------------------------------------
-    @SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock() {
-        releaseWakeLock()
-        try {
-            val power = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenTV:recording").apply {
-                setReferenceCounted(false)
-                acquire(MAX_RECORDING_MS + 10 * 60_000L)
+    // ---- a recording on the server ------------------------------------------------------------------------
+    /** On a background thread: blocks until the live part is over (see [ServerWorker]). */
+    private fun runServer(r: Request): LiveResult {
+        val api = serverApi() ?: return LiveResult(null, LiveResult.How.FAILED, "The server is not set up", null)
+        val worker = ServerWorker(
+            api,
+            RealClock,
+            { System.currentTimeMillis() },
+            { hasInternet() },
+            { stopRequested },
+            object : ServerListener {
+                override fun onCreated(job: ServerJob) {
+                    liveJobId = job.id
+                    changePending { it + PendingJob(job.id, r.channelId, r.countryCode, r.channelName, r.logo, r.startedAtMs) }
+                }
+
+                override fun onUpdate(phase: ServerPhase, job: ServerJob?, awayLeftMs: Long?) {
+                    val text = statusText(phase, awayLeftMs)
+                    main.post {
+                        serverStatus = text
+                        serverPhase = phase
+                        if (job != null) {
+                            bytes = job.bytes
+                            durationMs = job.durationMs
+                        }
+                    }
+                }
+            },
+        )
+        val name = when (quality) {
+            RecordQuality.SAME_AS_PLAYING -> "SAME"
+            RecordQuality.BEST -> "BEST"
+            RecordQuality.DATA_SAVER -> "SAVER"
+        }
+        return try {
+            worker.run(ServerRequest(r.url, name, r.playingHeight, r.channelName, r.channelId), r.startedAtMs, r.adopt)
+        } catch (e: Exception) {
+            LiveResult(null, LiveResult.How.FAILED, e.message ?: "The recording on the server failed", null)
+        }
+    }
+
+    private fun statusText(phase: ServerPhase, awayLeftMs: Long?): String = when (phase) {
+        ServerPhase.STARTING -> "Starting the server (a sleeping server needs about a minute)"
+        ServerPhase.RECORDING -> "Recording on the server"
+        ServerPhase.OFFLINE ->
+            "Phone offline: the server keeps recording" +
+                (awayLeftMs?.let { " (it stops in ${RecordingFormat.duration(it)} if you stay offline)" } ?: "")
+        ServerPhase.UNREACHABLE -> "The server is not answering, trying again"
+    }
+
+    /** Back on the main thread. */
+    private fun serverFinished(r: Request, result: LiveResult) {
+        val name = r.channelName
+        val sj = result.job
+        var message = ""
+        var notify = true
+        var download = false
+        when (result.how) {
+            LiveResult.How.CANCELLED_EARLY -> {
+                message = "Recording cancelled"
+                notify = false
             }
-        } catch (e: RuntimeException) {
-            wakeLock = null
+            LiveResult.How.FAILED -> {
+                message = result.message ?: "Could not record on the server"
+                if (message == ServerMessages.UNAUTHORIZED) forgetServerCode()
+            }
+            LiveResult.How.LOST -> {
+                if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = LOST_TEXT) else it } }
+                message = "The server lost this recording. A free server forgets everything when it restarts, so nothing was saved"
+            }
+            LiveResult.How.STOP_PENDING -> {
+                if (sj != null) {
+                    changePending { list -> list.map { if (it.id == sj.id) it.copy(stopWanted = true, stopKeepMs = result.keepMs) else it } }
+                }
+                message = "Recording stopped. The server will be told as soon as the internet is back"
+                notify = false
+            }
+            LiveResult.How.STOPPED, LiveResult.How.ENDED_BY_SERVER -> {
+                if (sj != null && sj.state == ServerJob.DONE && sj.bytes > 0L) {
+                    download = true
+                    val reason = ServerSync.reasonOf(sj.reason)
+                    message = RecordingMessages.forOutcome(reason, true, sj.detail, name) + ". Saving it to your phone..."
+                    notify = result.how == LiveResult.How.ENDED_BY_SERVER
+                } else {
+                    val why = sj?.detail ?: "no video arrived"
+                    if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = why) else it } }
+                    message = "Could not record $name on the server: $why"
+                }
+            }
+        }
+        // The service stays alive while the file is brought over: show that before the recording is cleared.
+        if (download && sj != null) {
+            downloading = DownloadInfo(sj.id, name, 0L, sj.bytes)
+            downloadAwake.acquire(DOWNLOAD_WAKE_MS)
+        }
+        cleanUpAfterRecording(message, notify, name)
+    }
+
+    // ---- bringing server recordings to the phone ---------------------------------------------------------------
+    private val syncListener = object : SyncListener {
+        override fun onChange(job: PendingJob) {
+            changePending { list -> list.map { if (it.id == job.id) job else it } }
+        }
+
+        override fun onProgress(job: PendingJob, bytes: Long, total: Long) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastProgressPost < PROGRESS_EVERY_MS && bytes < total) return
+            lastProgressPost = now
+            main.post {
+                if (downloading == null) {
+                    downloadAwake.acquire(DOWNLOAD_WAKE_MS)
+                    ensureService()
+                }
+                downloading = DownloadInfo(job.id, job.name, bytes, total)
+            }
         }
     }
 
-    private fun releaseWakeLock() {
-        try {
-            wakeLock?.takeIf { it.isHeld }?.release()
-        } catch (e: RuntimeException) {
-            // already released
+    /** Starts (or continues) bringing server recordings to the phone. Safe to call at any time. */
+    fun startSync() {
+        if (syncJob?.isActive == true) return
+        if (snapshot().none { !it.dead }) return
+        syncJob = scope.launch(Dispatchers.IO) { syncLoop() }
+    }
+
+    private suspend fun syncLoop() {
+        val api = serverApi()
+        if (api != null) {
+            val sync = ServerSync(api, store, { hasInternet() }, { discarded.contains(it.id) }, syncListener)
+            while (true) {
+                val open = snapshot().filter { !it.dead && it.id != liveJobId && it.id !in discarded }
+                if (open.isEmpty()) break
+                val now = SystemClock.elapsedRealtime()
+                for (p in open) {
+                    if ((nextTry[p.id] ?: 0L) > now) continue
+                    val res = try {
+                        sync.advance(p)
+                    } catch (e: Exception) {
+                        SyncResult(p.copy(status = "Something went wrong: ${e.message}"))
+                    }
+                    if (p.id in discarded) continue
+                    val after = res.job
+                    when {
+                        res.adopt != null -> adopt(p, res.adopt)
+                        after == null -> {
+                            changePending { list -> list.filter { it.id != p.id } }
+                            res.notice?.let { postNotice(it) }
+                        }
+                        else -> {
+                            changePending { list -> list.map { if (it.id == p.id) after else it } }
+                            // Waiting for the internet is checked often; other problems a little less.
+                            val wait = if (after.status == WAITING_TEXT) 5_000L else 20_000L
+                            nextTry[p.id] = SystemClock.elapsedRealtime() + wait
+                        }
+                    }
+                    main.post {
+                        downloading = null
+                        downloadAwake.release()
+                        refresh()
+                    }
+                }
+                delay(2_000L)
+            }
         }
-        wakeLock = null
+        main.post {
+            downloading = null
+            downloadAwake.release()
+            refresh()
+        }
+    }
+
+    /** The server is still recording a channel the phone had started (app closed and opened again): carry on live. */
+    private fun adopt(p: PendingJob, sj: ServerJob) {
+        liveJobId = sj.id
+        main.post {
+            if (current == null) {
+                notice = "Continuing the recording of ${p.name} on the server"
+                noticeAt = SystemClock.elapsedRealtime()
+                launch(
+                    Request(
+                        RecordMode.SERVER, p.channelId, p.countryCode, p.name, p.logo, "", 0, 0L,
+                        adopt = sj, startedAtMs = p.startedAtMs,
+                    ),
+                )
+            } else {
+                liveJobId = null // busy with another recording: try again later
+            }
+        }
+    }
+
+    /** The viewer asks to try a stuck server recording again right now. */
+    fun retryServerJob(job: PendingJob) {
+        nextTry.remove(job.id)
+        changePending { list -> list.map { if (it.id == job.id) it.copy(status = null) else it } }
+        startSync()
+    }
+
+    /** The viewer removes a server recording (and whatever of it was already downloaded). */
+    fun discardServerJob(job: PendingJob) {
+        if (isLive(job)) return
+        discarded.add(job.id)
+        changePending { list -> list.filter { it.id != job.id } }
+        val api = serverApi()
+        scope.launch(Dispatchers.IO) {
+            job.recId?.let { store.delete(it) }
+            try {
+                api?.delete(job.id)
+            } catch (e: Exception) {
+                // gone already, or the server is not reachable: it removes old recordings by itself
+            }
+            discarded.remove(job.id)
+            main.post { refresh() }
+        }
+    }
+
+    // ---- the list of server jobs (saved, so a closed app finds it again) ----------------------------------------
+    private fun snapshot(): List<PendingJob> = synchronized(lock) { pendingList }
+
+    private fun changePending(change: (List<PendingJob>) -> List<PendingJob>) {
+        val updated = synchronized(lock) {
+            val next = change(pendingList)
+            pendingList = next
+            prefs.serverJobs = if (next.isEmpty()) null else PendingJobs.encode(next)
+            next
+        }
+        main.post { serverJobs = updated }
+    }
+
+    // ---- helpers --------------------------------------------------------------------------------------------------
+    /** Whether the phone has some network that claims to reach the internet (a failed request tells the rest). */
+    private fun hasInternet(): Boolean = try {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork
+        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (e: RuntimeException) {
+        true
+    }
+
+    /** A partial wake lock (the CPU keeps running with the screen off), always with a timeout. */
+    private inner class Awake(private val tag: String) {
+        private var lock: PowerManager.WakeLock? = null
+
+        @SuppressLint("WakelockTimeout")
+        fun acquire(timeoutMs: Long) {
+            release()
+            try {
+                val power = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+                lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag).apply {
+                    setReferenceCounted(false)
+                    acquire(timeoutMs)
+                }
+            } catch (e: RuntimeException) {
+                lock = null
+            }
+        }
+
+        fun release() {
+            try {
+                lock?.takeIf { it.isHeld }?.release()
+            } catch (e: RuntimeException) {
+                // already released
+            }
+            lock = null
+        }
     }
 
     companion object {
@@ -277,5 +670,9 @@ class RecordingManager(context: Context) {
         private const val READ_TIMEOUT_MS = 10_000
         private const val SAVE_EVERY_MS = 15_000L
         private const val NOTICE_FRESH_MS = 60_000L
+        private const val PROGRESS_EVERY_MS = 500L
+        private const val DOWNLOAD_WAKE_MS = 3 * 3_600_000L
+        private const val WAITING_TEXT = "Waiting for the internet"
+        private const val LOST_TEXT = "The server no longer has this recording (a free server forgets everything when it restarts)"
     }
 }

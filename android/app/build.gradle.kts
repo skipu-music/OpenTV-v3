@@ -33,6 +33,20 @@ val statsUrl: String = run {
     if (url.startsWith("https://script.google.com/") && url.none { it == '"' || it == '\\' || it.isWhitespace() }) url else ""
 }
 
+// ---- Recorder server (optional) ------------------------------------------------------------
+// Address of the owner's recorder server on Render (server/README.md). Taken from, in order: the RECORDER_URL
+// environment variable, -PrecorderUrl=..., or the first https:// line of recorder-url.txt in the repository
+// root. Empty = the "Record on server" choice is switched off and nothing is ever sent.
+val recorderUrl: String = run {
+    val fromEnv = System.getenv("RECORDER_URL")?.trim().orEmpty()
+    val fromProp = (findProperty("recorderUrl") as String?)?.trim().orEmpty()
+    val fromFile = rootProject.projectDir.resolve("../recorder-url.txt").takeIf { it.isFile }
+        ?.readLines()?.map { it.trim() }?.firstOrNull { it.startsWith("https://") }.orEmpty()
+    val url = listOf(fromEnv, fromProp, fromFile).firstOrNull { it.isNotEmpty() }.orEmpty()
+    // Only https addresses, and nothing that could break out of the Java string below.
+    if (url.startsWith("https://") && url.none { it == '"' || it == '\\' || it.isWhitespace() }) url.trimEnd('/') else ""
+}
+
 android {
     namespace = "com.opentv.app"
     compileSdk = 35
@@ -48,6 +62,7 @@ android {
         buildConfigField("long", "APP_VERSION_CODE", "${appVersionCode}L")
         buildConfigField("String", "APP_VERSION_NAME", "\"$appVersionName\"")
         buildConfigField("String", "STATS_URL", "\"$statsUrl\"")
+        buildConfigField("String", "RECORDER_URL", "\"$recorderUrl\"")
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/$githubRepo/releases/latest/download/update.json\"")
     }
 
