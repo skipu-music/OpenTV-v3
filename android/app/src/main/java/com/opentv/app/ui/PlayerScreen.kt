@@ -132,6 +132,7 @@ import com.opentv.app.record.RecordMode
 import com.opentv.app.record.RecordQuality
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingManager
+import com.opentv.app.record.StartResult
 import com.opentv.app.record.ServerPhase
 import com.opentv.app.ui.theme.Accent
 import com.opentv.app.ui.theme.Glass
@@ -424,11 +425,16 @@ private fun VideoStage(
         val height = pm.videoHeight
         val behind = pm.behindLiveMs
         val begin = {
-            recorder.start(ch, url, height, behind, mode)
-            ui.hud = if (mode == RecordMode.SERVER) {
-                Hud("Recording on the server", "It keeps going even if your phone goes offline", holdMs = 2600L)
-            } else {
-                Hud("Recording started", "Saved in the Movies/OpenTV folder of your phone", holdMs = 2600L)
+            val result = recorder.start(ch, url, height, behind, mode)
+            ui.hud = when (result) {
+                StartResult.FULL -> Hud("Two recordings are already running", "Stop one first, then start this one", holdMs = 3200L)
+                StartResult.ALREADY -> Hud("This channel is already being recorded", holdMs = 2600L)
+                StartResult.NOT_READY -> Hud("Server recording is not ready", "Choose \"On the server\" again and enter the access code", holdMs = 3200L)
+                else -> if (mode == RecordMode.SERVER) {
+                    Hud("Recording on the server", "It keeps going even if your phone goes offline", holdMs = 2600L)
+                } else {
+                    Hud("Recording started", "Saved in the Movies/OpenTV folder of your phone", holdMs = 2600L)
+                }
             }
             ui.poke()
         }
@@ -444,11 +450,17 @@ private fun VideoStage(
     fun toggleRecord() {
         val ch = pm.channel ?: return
         if (recorder.isRecording(ch.id)) {
-            recorder.stop()
+            recorder.stop(ch.id)
             ui.poke()
             return
         }
         if (pm.currentStreamUrl == null) return
+        // Two recordings are the most: say so before the viewer picks where to record.
+        if (recorder.canStart(ch.id) == StartResult.FULL) {
+            ui.hud = Hud("Two recordings are already running", "Stop one first, then start this one", holdMs = 3200L)
+            ui.poke()
+            return
+        }
         // "On this phone" or "On the server": a panel like the settings (beside the picture in full screen, under it otherwise)
         ui.panel = if (ui.panel == Panel.Record) Panel.None else Panel.Record
         ui.poke()
@@ -701,7 +713,7 @@ private fun VideoStage(
         }
 
         // ---- recording: a small "REC" pill under the top bar (also when the controls are hidden) ----
-        if (recorder.current != null && !(fullscreen && ui.panel != Panel.None)) {
+        if (recorder.lives.isNotEmpty() && !(fullscreen && ui.panel != Panel.None)) {
             Box(
                 Modifier.fillMaxSize().then(if (fullscreen) Modifier.safeDrawingPadding() else Modifier),
                 contentAlignment = Alignment.TopStart,
@@ -757,10 +769,19 @@ private fun RecordButton(active: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** "● REC 1:25 · 12.4 MB" (adds the channel's name when it is not the one on screen). */
+/** One "● REC 1:25 · 12.4 MB" pill for each recording that runs (they name their channel when it is not the one on screen). */
 @Composable
 private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modifier: Modifier = Modifier) {
-    val live = recorder.current ?: return
+    val lives = recorder.lives
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (live in lives) {
+            RecPillRow(live, showName = live.channelId != watchedChannelId || lives.size > 1)
+        }
+    }
+}
+
+@Composable
+private fun RecPillRow(live: RecordingManager.Live, showName: Boolean) {
     val blink = rememberInfiniteTransition(label = "rec")
     val dotAlpha by blink.animateFloat(
         initialValue = 1f,
@@ -768,9 +789,8 @@ private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modif
         animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
         label = "recDot",
     )
-    val elsewhere = live.channelId != watchedChannelId
     Row(
-        modifier
+        Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black.copy(alpha = 0.65f))
             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -778,15 +798,15 @@ private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modif
     ) {
         Box(Modifier.size(8.dp).background(RecordRed.copy(alpha = dotAlpha), CircleShape))
         val where = if (live.mode == RecordMode.SERVER) "REC server " else "REC "
-        val phase = when (recorder.serverPhase) {
+        val phase = when (live.serverPhase) {
             ServerPhase.STARTING -> " · starting"
             ServerPhase.OFFLINE -> " · phone offline, server keeps recording"
             ServerPhase.UNREACHABLE -> " · server not answering"
             else -> ""
         }
         Text(
-            where + RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes) + phase +
-                if (elsewhere) " · ${live.channelName}" else "",
+            where + RecordingFormat.duration(live.durationMs) + " · " + DataUsage.format(live.bytes) + phase +
+                if (showName) " · ${live.channelName}" else "",
             Modifier.padding(start = 6.dp),
             color = Color.White,
             fontSize = 12.sp,
@@ -1245,6 +1265,19 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
         SectionTitle("Playback", c)
         SwitchRow("Data saver (max 480p, no logos)", pm.dataSaver, c, glass) { pm.updateDataSaver(it) }
         SwitchRow("Show data used on the picture", pm.showDataUsage, c, glass) { pm.updateShowDataUsage(it) }
+        SwitchRow("Small floating window", vm.floatingEnabled, c, glass) { vm.updateFloating(it) }
+        Text(
+            if (vm.floatingEnabled && !vm.overlayGranted) {
+                "When you leave this screen the channel can go on in a small window, also over other apps. " +
+                    "Android first needs \"Display over other apps\" switched on for OpenTV (switch it on, then come back)."
+            } else {
+                "When you leave this screen the channel goes on in a small window, also over other apps. " +
+                    "Drag it anywhere, tap it to come back, \u2715 stops the channel."
+            },
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = c.muted,
+            fontSize = 12.sp,
+        )
         SectionTitle("Smooth playback", c)
         listOf(0 to "Off (always at live)", 30 to "30 seconds behind live", 60 to "1 minute behind live", 120 to "2 minutes behind live")
             .forEach { (sec, label) ->

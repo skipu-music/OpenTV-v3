@@ -8,6 +8,11 @@
     <!-- Recording: keeps downloading the stream while the screen is off or the app is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Small floating window: lets the channel keep playing (and showing) while another app is open. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- "Display over other apps": needed to draw the small video window on top of other apps. The viewer switches it on
+         in Android's settings (the app opens that page); the app works without it, just without the small window. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Android 13+: lets the "Recording..." notification (with its Stop button) show up. Asked once, before the first recording. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -59,6 +64,12 @@
             android:name=".record.RecordingService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Keeps the channel playing (and shows a notification) while the small floating window is on screen. -->
+        <service
+            android:name=".player.FloatingService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Receives the result of the update installation from Android. -->
         <receiver

@@ -1,7 +1,10 @@
 package com.opentv.app
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +20,10 @@ import com.opentv.app.data.Library
 import com.opentv.app.data.Prefs
 import com.opentv.app.player.ClapAction
 import com.opentv.app.player.ClapController
+import com.opentv.app.player.FloatingHub
+import com.opentv.app.player.FloatingPlayer
+import com.opentv.app.player.FloatingRules
+import com.opentv.app.player.FloatingService
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.record.Recording
 import com.opentv.app.record.RecordingManager
@@ -71,6 +78,125 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppVisibleChanged(visible: Boolean) {
         appVisible = visible
+        // The viewer may have switched "Display over other apps" on (or off) in Android's settings meanwhile.
+        if (visible) overlayGranted = floating.canDraw()
+    }
+
+    // ---- the small floating window (see FloatingPlayer) -----------------------------------------------------
+    private val floating = FloatingPlayer(
+        app,
+        prefs,
+        playback.player,
+        onOpen = { openFloatingTap() },
+        onClose = { playback.stop() },
+    )
+
+    /** The viewer's switch for the small window. */
+    var floatingEnabled by mutableStateOf(prefs.floatingWindow); private set
+
+    /** Android's "Display over other apps" is on for this app. */
+    var overlayGranted by mutableStateOf(floating.canDraw()); private set
+    private var overlayAsked by mutableStateOf(prefs.askedFloating)
+
+    /** The small window is on screen now: the picture and sound go on when the app is left. */
+    var floatingActive by mutableStateOf(false); private set
+
+    private fun somethingPlays(): Boolean = playback.channel != null || playback.recording != null
+    private fun onBigPlayer(): Boolean = current is Screen.Player || current is Screen.RecordingPlayer
+    private fun appBlocked(): Boolean = updater.shouldShow || updater.isChecking
+
+    /** True when the "show the channel in a small window?" question should be on screen. */
+    val shouldAskOverlay: Boolean
+        get() = FloatingRules.shouldAsk(floatingEnabled, overlayGranted, overlayAsked, somethingPlays(), onBigPlayer(), appBlocked())
+
+    fun updateFloating(on: Boolean) {
+        floatingEnabled = on
+        prefs.floatingWindow = on
+        if (on && !overlayGranted) requestOverlayPermission()
+    }
+
+    /** "Allow" in the question: opens Android's page where "Display over other apps" is switched on. */
+    fun requestOverlayPermission() {
+        overlayAsked = true
+        prefs.askedFloating = true
+        val context = getApplication<Application>()
+        try {
+            context.startActivity(FloatingPlayer.permissionIntent(context))
+        } catch (e: RuntimeException) {
+            // some phones have no such page: the app's own settings page has the same switch
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (e2: RuntimeException) {
+                // nothing to open
+            }
+        }
+    }
+
+    /** "Not now" in the question: the app does not ask again by itself (the settings switch still works). */
+    fun declineOverlay() {
+        overlayAsked = true
+        prefs.askedFloating = true
+    }
+
+    /** The small window (or its notification) was tapped: show the big player of what plays now. */
+    fun openNowPlaying() {
+        when {
+            playback.recording != null -> navigate(Screen.RecordingPlayer)
+            playback.channel != null -> navigate(Screen.Player)
+        }
+    }
+
+    private fun openFloatingTap() {
+        val context = getApplication<Application>()
+        // The window may be tapped while another app is on top: bring this app to the front, then open the player.
+        context.startActivity(
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                .putExtra(MainActivity.EXTRA_OPEN_PLAYER, true),
+        )
+    }
+
+    private fun floatingTitle(): String = playback.channel?.name ?: playback.recording?.channelName ?: ""
+
+    private fun applyFloating(want: Boolean) {
+        if (want) {
+            if (floating.show(floatingTitle())) {
+                floatingActive = true
+                playback.keepAwakeInBackground(true)
+                startFloatingService()
+            } else {
+                overlayGranted = floating.canDraw()
+            }
+        } else if (floating.isShowing) {
+            floating.hide()
+            floatingActive = false
+            playback.keepAwakeInBackground(false)
+            stopFloatingService()
+        }
+    }
+
+    private fun startFloatingService() {
+        val context = getApplication<Application>()
+        try {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, FloatingService::class.java).putExtra(FloatingService.EXTRA_TITLE, floatingTitle()),
+            )
+        } catch (e: RuntimeException) {
+            // Not allowed right now: the window still shows, it just may not survive long in the background.
+        }
+    }
+
+    private fun stopFloatingService() {
+        val context = getApplication<Application>()
+        try {
+            context.stopService(Intent(context, FloatingService::class.java))
+        } catch (e: RuntimeException) {
+            // already stopped
+        }
     }
 
     /** True when this build has an address for the install statistics (see README). */
@@ -101,6 +227,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { clap.enabled && appVisible && playback.channel != null && playback.errorMessage == null }
                 .distinctUntilChanged()
                 .collect { clap.sync(it) }
+        }
+        // The small window: on whenever something plays and the big player is not on screen (and it is allowed).
+        FloatingHub.onCloseRequested = { playback.stop() }
+        viewModelScope.launch {
+            snapshotFlow {
+                FloatingRules.wanted(floatingEnabled, overlayGranted, somethingPlays(), onBigPlayer(), appBlocked())
+            }
+                .distinctUntilChanged()
+                .collect { applyFloating(it) }
+        }
+        viewModelScope.launch {
+            snapshotFlow { floatingTitle() }
+                .distinctUntilChanged()
+                .collect { floating.updateTitle(it) }
         }
         recorder.refresh()
         recorder.resume() // server recordings that are still running or still to be saved on the phone
@@ -175,6 +315,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        FloatingHub.onCloseRequested = null
+        applyFloating(false)
         clap.release()
         updater.release()
         playback.release()

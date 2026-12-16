@@ -1,8 +1,11 @@
 package com.opentv.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +41,24 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
     }
 
     BackHandler(enabled = vm.stack.size > 1) { vm.back() }
+
+    // Leaving the big player while a channel plays: offer the small floating window (asked once).
+    if (vm.shouldAskOverlay) {
+        AlertDialog(
+            onDismissRequest = { vm.declineOverlay() },
+            title = { Text("Keep watching in a small window?") },
+            text = {
+                Text(
+                    "The channel can go on in a small window on top of the app's other screens, and on top of other " +
+                        "apps. For that, Android needs \"Display over other apps\" switched on for OpenTV: tap Allow, then " +
+                        "switch it on on the page that opens and come back. You can turn the small window off in the " +
+                        "player's settings.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.requestOverlayPermission() }) { Text("Allow") } },
+            dismissButton = { TextButton(onClick = { vm.declineOverlay() }) { Text("Not now") } },
+        )
+    }
 
     // Playback was stopped while the player was showing: leave it.
     LaunchedEffect(screen, playback.hasSession) {

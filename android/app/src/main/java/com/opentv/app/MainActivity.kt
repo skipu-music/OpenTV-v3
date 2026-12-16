@@ -30,7 +30,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         // Started from a link to the web version ("Open by default"). Not again after a recreate.
-        if (savedInstanceState == null) handleLinkIntent(intent)
+        if (savedInstanceState == null) {
+            handleLinkIntent(intent)
+            handleOpenPlayerIntent(intent)
+        }
     }
 
     /** The app is already running (launchMode singleTask) and a link is tapped. */
@@ -38,6 +41,14 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleLinkIntent(intent)
+        handleOpenPlayerIntent(intent)
+    }
+
+    /** The small floating window (or its notification) was tapped: show the big player. */
+    private fun handleOpenPlayerIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) != true) return
+        intent?.removeExtra(EXTRA_OPEN_PLAYER) // not again after a recreate
+        vm.openNowPlaying()
     }
 
     private fun handleLinkIntent(intent: Intent?) {
@@ -82,10 +93,18 @@ class MainActivity : ComponentActivity() {
         inPip = isInPictureInPictureMode
     }
 
-    /** No background playback service: stop the stream when the app leaves the screen (also when PiP is closed). */
+    /**
+     * The stream is paused when the app leaves the screen (also when PiP is closed), except while the small floating
+     * window shows it: that one plays on over the other apps.
+     */
     override fun onStop() {
         super.onStop()
         vm.onAppVisibleChanged(false)
-        vm.playback.pause()
+        if (!vm.floatingActive) vm.playback.pause()
+    }
+
+    companion object {
+        /** Extra of the intent that asks for the big player of what plays now. */
+        const val EXTRA_OPEN_PLAYER = "open_player"
     }
 }

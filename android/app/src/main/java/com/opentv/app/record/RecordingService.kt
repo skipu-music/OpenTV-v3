@@ -31,7 +31,7 @@ class RecordingService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             val recorder = recorder()
-            if (recorder.current == null && recorder.downloading == null) {
+            if (recorder.lives.isEmpty() && recorder.downloading == null) {
                 ServiceCompat.stopForeground(this@RecordingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
@@ -101,12 +101,11 @@ object RecordingNotifications {
     }
 
     fun ongoing(context: Context, recorder: RecordingManager): Notification {
-        val live = recorder.current
-        val name = live?.channelName
+        val lives = recorder.lives
         val download = recorder.downloading
         val title: String
         val text: String
-        if (live == null && download != null) {
+        if (lives.isEmpty() && download != null) {
             title = "Saving ${download.name} to your phone"
             text = if (download.total > 0L) {
                 "${(download.bytes * 100 / download.total).coerceIn(0L, 100L)}% · ${DataUsage.format(download.bytes)} of ${DataUsage.format(download.total)}"
@@ -114,9 +113,11 @@ object RecordingNotifications {
                 "Getting the recording from the server"
             }
         } else {
-            title = if (name.isNullOrEmpty()) "Recording" else if (live?.mode == RecordMode.SERVER) "Recording $name on the server" else "Recording $name"
-            val numbers = RecordingFormat.duration(recorder.durationMs) + " · " + DataUsage.format(recorder.bytes)
-            text = recorder.serverStatus?.let { "$numbers\n$it" } ?: numbers
+            val lines = lives.map {
+                RecordingSummary.Line(it.channelName, it.mode == RecordMode.SERVER, it.durationMs, it.bytes, it.serverStatus)
+            }
+            title = RecordingSummary.title(lines)
+            text = RecordingSummary.text(lines) { ms, b -> RecordingFormat.duration(ms) + " · " + DataUsage.format(b) }
         }
         val stop = PendingIntent.getService(
             context,
@@ -130,7 +131,7 @@ object RecordingNotifications {
             .setContentText(text.substringBefore('\n'))
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openApp(context))
-            .addAction(NotificationCompat.Action.Builder(R.drawable.ic_stat_stop, "Stop", stop).build())
+            .addAction(NotificationCompat.Action.Builder(R.drawable.ic_stat_stop, if (lives.size > 1) "Stop all" else "Stop", stop).build())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -151,6 +152,7 @@ object RecordingNotifications {
             .setContentIntent(openApp(context))
             .setAutoCancel(true)
             .build()
-        nm.notify(DONE_ID, notification)
+        // One notification per channel: two recordings that end together must not hide each other.
+        nm.notify(DONE_ID + 1 + (channelName.hashCode() and 0x3f), notification)
     }
 }

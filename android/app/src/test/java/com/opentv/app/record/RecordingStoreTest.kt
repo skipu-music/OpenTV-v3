@@ -69,6 +69,22 @@ class RecordingStoreTest {
     }
 
     @Test
+    fun twoRecordingsAtOnceAreBothShownAsRecording() {
+        val a = make(name = "Star Gold", at = 1_800_000_000_000L)
+        val b = make(name = "Zee Bangla", at = 1_800_000_001_000L)
+        val c = make(name = "Old cut-off one", at = 1_700_000_000_000L)
+        val listed = store.list(setOf(a.id, b.id)).associateBy { it.id }
+        assertEquals(RecordingState.RECORDING, listed.getValue(a.id).state)
+        assertEquals(RecordingState.RECORDING, listed.getValue(b.id).state)
+        assertEquals("not being recorded any more: it was cut off", RecordingState.INTERRUPTED, listed.getValue(c.id).state)
+        // one of them finishes: only the other one is still "recording"
+        store.finish(a, 1000L, 1000L, StopReason.USER)
+        val after = store.list(setOf(b.id)).associateBy { it.id }
+        assertEquals(RecordingState.DONE, after.getValue(a.id).state)
+        assertEquals(RecordingState.RECORDING, after.getValue(b.id).state)
+    }
+
+    @Test
     fun finishingMarksItDoneAndKeepsTheNumbers() {
         val rec = make(bytes = 5000)
         val done = store.finish(rec, 65_000L, 5000L, StopReason.USER)!!

@@ -120,9 +120,10 @@ fun HomeScreen(vm: MainViewModel) {
             }
             item {
                 // Saved recordings; the dot is red while a channel is being recorded.
-                val recording = vm.recorder.current != null
+                val running = vm.recorder.lives.size
+                val recording = running > 0
                 ShortcutCard(
-                    if (recording) "Recordings · recording now" else "Recordings",
+                    if (running > 1) "Recordings · recording $running now" else if (recording) "Recordings · recording now" else "Recordings",
                     vm.recorder.recordings.count { it.bytes > 0L },
                     Icons.Filled.FiberManualRecord,
                     Modifier.fillMaxWidth(),

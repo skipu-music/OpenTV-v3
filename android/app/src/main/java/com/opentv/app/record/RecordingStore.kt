@@ -104,12 +104,15 @@ class RecordingStore(private val dir: File, private val media: MediaBackend) {
     }
 
     /** All recordings, newest first. [activeId] is the one being recorded now (others marked "recording" were cut off). */
-    fun list(activeId: String? = null): List<Recording> {
+    fun list(activeId: String? = null): List<Recording> = list(setOfNotNull(activeId))
+
+    /** The same when several recordings run at once: every id in [activeIds] is being recorded now. */
+    fun list(activeIds: Set<String>): List<Recording> {
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(META_SUFFIX) } ?: return emptyList()
         val result = ArrayList<Recording>()
         for (meta in files) {
             val id = meta.name.removeSuffix(META_SUFFIX)
-            val rec = read(id, meta, activeId)
+            val rec = read(id, meta, activeIds)
             if (rec == null) {
                 meta.delete() // its video is gone (or it cannot be read): nothing to show, tidy up
                 continue
@@ -119,7 +122,7 @@ class RecordingStore(private val dir: File, private val media: MediaBackend) {
         return result.sortedByDescending { it.startedAtMs }
     }
 
-    fun get(id: String, activeId: String? = null): Recording? = read(id, sidecar(id), activeId)
+    fun get(id: String, activeId: String? = null): Recording? = read(id, sidecar(id), setOfNotNull(activeId))
 
     /** Removes the video and its description. True when the video is gone (it may stay if another app owns it). */
     fun delete(id: String): Boolean {
@@ -181,7 +184,7 @@ class RecordingStore(private val dir: File, private val media: MediaBackend) {
     private fun locationOf(p: Properties): String =
         p.getProperty("location") ?: File(dir, p.getProperty("file") ?: "?").toURI().toString()
 
-    private fun read(id: String, meta: File, activeId: String?): Recording? {
+    private fun read(id: String, meta: File, activeIds: Set<String>): Recording? {
         val p = load(meta) ?: return null
         val location = locationOf(p)
         val size = media.size(location)
@@ -189,7 +192,7 @@ class RecordingStore(private val dir: File, private val media: MediaBackend) {
         val done = p.getProperty("state") == "done"
         val state = when {
             done -> RecordingState.DONE
-            id == activeId -> RecordingState.RECORDING
+            id in activeIds -> RecordingState.RECORDING
             else -> RecordingState.INTERRUPTED
         }
         // A cut-off recording is complete as it is: let the gallery see it too.

@@ -460,6 +460,14 @@ class PlaybackManager(
         player.playWhenReady = false
     }
 
+    /**
+     * Plays on with the screen off or another app on top (the small floating window): keeps the processor and the
+     * network awake while it plays. Switched off again when the window goes.
+     */
+    fun keepAwakeInBackground(on: Boolean) {
+        player.setWakeMode(if (on) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
+    }
+
     // ---- rewind live TV (time shift) ----------------------------------------------------
     /** Jump to [backMs] behind live; 0 (or close to it) goes back to live. */
     fun seekBehindLive(backMs: Long) {

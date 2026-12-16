@@ -44,6 +44,25 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_CUSHION, DEFAULT_CUSHION_SEC)
         set(value) = sp.edit().putInt(K_CUSHION, value).apply()
 
+    /** Show the playing channel in a small floating window when the viewer leaves the big player. */
+    var floatingWindow: Boolean
+        get() = sp.getBoolean(K_FLOATING, true)
+        set(value) = sp.edit().putBoolean(K_FLOATING, value).apply()
+
+    /** "Display over other apps" was asked for once (and the viewer said "Not now"): do not ask again by itself. */
+    var askedFloating: Boolean
+        get() = sp.getBoolean(K_ASKED_FLOATING, false)
+        set(value) = sp.edit().putBoolean(K_ASKED_FLOATING, value).apply()
+
+    /** Where the small window was left (pixels from the top left of the screen; -1 = not moved yet). */
+    var floatX: Int
+        get() = sp.getInt(K_FLOAT_X, -1)
+        set(value) = sp.edit().putInt(K_FLOAT_X, value).apply()
+
+    var floatY: Int
+        get() = sp.getInt(K_FLOAT_Y, -1)
+        set(value) = sp.edit().putInt(K_FLOAT_Y, value).apply()
+
     /** Quality of recordings: 0 = same as the picture on screen, 1 = best available, 2 = data saver (max 480p). */
     var recordQuality: Int
         get() = sp.getInt(K_REC_QUALITY, 0).coerceIn(0, 2)
@@ -175,6 +194,10 @@ class Prefs(context: Context) {
         private const val K_CLAP = "clap_to_change"
         private const val K_REC_QUALITY = "record_quality"
         private const val K_ASKED_NOTIF = "asked_notifications"
+        private const val K_FLOATING = "floating_window"
+        private const val K_ASKED_FLOATING = "asked_floating"
+        private const val K_FLOAT_X = "floating_x"
+        private const val K_FLOAT_Y = "floating_y"
         private const val K_CLAP_SENS = "clap_sensitivity"
         private const val K_CUSHION = "buffer_cushion_sec"
         private const val K_STATS_AT = "stats_reported_at"

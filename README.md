@@ -26,6 +26,11 @@ cd site && python3 -m http.server  # open http://localhost:8000
 - **Quality**: tap the resolution badge (e.g. `720p`, next to LIVE at the bottom of the picture, small and full screen) to pick any resolution the stream offers, or Auto. **Audio** and **Captions** tracks (in Settings) when the stream has them (default: Auto).
 - **Data saver**: caps Auto quality at 480p, shrinks the buffer, and skips channel logos.
 - Fill/Fit screen, sleep timer, picture-in-picture, mini player, favorites, recent channels, screen wake lock, lock-screen media controls.
+- **Small floating window**: when you leave the big player (Back) while a channel plays, it carries on in a small 16:9 window on top of the app's other
+  screens, and also on top of other apps when you press Home. Drag it anywhere, tap it to come back to the big player, tap the `✕` to stop the channel.
+  It needs Android's **"Display over other apps"** switch for OpenTV (the app asks once and opens that page; the switch is in the player's Settings too).
+  While the window is on screen the sound and picture go on in the background (a notification says so); without the permission the channel
+  pauses when the app is left, as before. `player/FloatingPlayer.kt` (window), `FloatingService.kt` (notification / foreground service), `FloatingRules.kt` (tested rules).
 
 ## Android app (native, Kotlin + Jetpack Compose + Media3)
 
@@ -73,8 +78,9 @@ recording: the recorder downloads the channel's own video stream and saves it as
 whether it was being watched inline, full screen, in the floating (picture-in-picture) window, or not looked at at all.
 - Tap the red dot and choose **On this phone** or **On the server**; tap the red square to stop. A red `REC 1:25 · 12.4 MB` pill shows while it runs
   (`REC server ...` for a server recording). Recording belongs to the channel it was started on and goes on when you switch channels, pause or switch off
-  the picture, press Home, turn the screen off or swipe the app away: a notification (with a **Stop** button) keeps it alive. One recording at a time;
-  starting another one stops (and saves) the first.
+  the picture, press Home, turn the screen off or swipe the app away: a notification (with a **Stop** button) keeps it alive. **Two recordings can run
+  at the same time** (two channels, any mix of phone and server, each with its own pill and its own red square); a third one is refused with
+  "Two recordings are already running - stop one first" (nothing is stopped by itself). The same channel cannot be recorded twice at once.
 - It starts at the picture you are looking at (if you are a minute behind live, the recording starts a minute back) and records the same quality as the picture
   (Settings -> Recording: same as the picture / best available / data saver, max 480p).
 - **On this phone**: the phone must stay online. The file is saved in the phone's own storage, folder `Movies/OpenTV` (audio-only: `Music/OpenTV`), so it
@@ -125,14 +131,14 @@ storage, `data/LogoCache.kt`). Lists only *read* that cache, so scrolling throug
 its logo is downloaded and saved. Those logos then show with no internet (e.g. in Recent); every other logo needs a connection and falls back to the
 channel's first letter. The channel list itself is bundled in the APK; only the video streams need a connection. Data saver skips logos.
 
-**Player panels** – Settings (audio, captions, data saver, data readout, smooth playback, clap control, recording, sleep timer), Quality (the resolution badge) and Record (the red dot: On this phone / On the server) open on the
+**Player panels** – Settings (audio, captions, data saver, data readout, small floating window, smooth playback, clap control, recording, sleep timer), Quality (the resolution badge) and Record (the red dot: On this phone / On the server) open on the
 right side in full screen with no background, just text and ticks over the picture (inline they replace the channel list below the video, in the normal theme colours).
 
 **Open links in the app** – a link to the web version (`https://skipu-music.github.io/OpenTV-v3/#/w/IN/<channel>`, `#/c/IN`, `#/g/<genre>`, `#/fav`)
 opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
 in the app without asking, see "Open web links in the app" below.
 
-Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording), `server/` (recorder server for Render), `data/` (JSON repository,
+Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording; `RecordSlots.kt` = the two-at-once rule), `server/` (recorder server for Render), `data/` (JSON repository,
 prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
 
 **Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now

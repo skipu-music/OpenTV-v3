@@ -99,7 +99,6 @@ fun RecordingsScreen(vm: MainViewModel) {
 
     val list = recorder.recordings
     val jobs = recorder.serverJobs
-    val live = recorder.current
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -155,31 +154,33 @@ fun RecordingsScreen(vm: MainViewModel) {
                 // Recordings made on the server that are still running or not on the phone yet.
                 items(jobs, key = { "server-" + it.id }) { job ->
                     val download = recorder.downloading?.takeIf { it.jobId == job.id }
+                    val live = recorder.liveOfJob(job)
                     ServerJobRow(
                         job = job,
-                        isLive = recorder.isLive(job),
-                        liveStatus = recorder.serverStatus,
-                        livePhase = recorder.serverPhase,
-                        liveDuration = recorder.durationMs,
-                        liveBytes = recorder.bytes,
+                        isLive = live != null,
+                        liveStatus = live?.serverStatus,
+                        livePhase = live?.serverPhase,
+                        liveDuration = live?.durationMs ?: 0L,
+                        liveBytes = live?.bytes ?: 0L,
                         download = download,
                         showLogo = !vm.playback.dataSaver,
-                        onStop = { recorder.stop() },
+                        onStop = { live?.let { recorder.stop(it.channelId) } },
                         onRetry = { recorder.retryServerJob(job) },
                         onDelete = { toDiscard = job },
                     )
                 }
                 items(list, key = { it.id }) { rec ->
-                    val isActive = live != null && rec.state == RecordingState.RECORDING
+                    val live = if (rec.state == RecordingState.RECORDING) recorder.liveOfRecording(rec.id) else null
+                    val isActive = live != null
                     RecordingRow(
                         rec = rec,
                         active = isActive,
-                        activeDuration = recorder.durationMs,
-                        activeBytes = recorder.bytes,
+                        activeDuration = live?.durationMs ?: 0L,
+                        activeBytes = live?.bytes ?: 0L,
                         showLogo = !vm.playback.dataSaver,
                         onPlay = { if (!isActive && rec.isPlayable) vm.openRecording(rec) },
                         onDelete = { toDelete = rec },
-                        onStop = { recorder.stop() },
+                        onStop = { recorder.stop(rec.channelId) },
                     )
                 }
             }
