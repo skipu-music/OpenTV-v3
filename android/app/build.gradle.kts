@@ -14,10 +14,6 @@ val appVersionName = if (isReleaseBuild) "1.0.$runNumber" else "1.0.0-dev"
 // "owner/repo" of the GitHub repository that hosts the releases. GitHub Actions sets it automatically;
 // for local builds pass -PgithubRepo=owner/repo.
 val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: (findProperty("githubRepo") as String?) ?: "OWNER/REPO"
-// The web version lives on GitHub Pages at https://<owner>.github.io/<repo>/ . Links to it open in the app
-// ("Open by default"), so the manifest's link filter is built from the same repository name.
-val linkHost = githubRepo.substringBefore('/').lowercase() + ".github.io"
-val linkPath = "/" + githubRepo.substringAfter('/')
 
 // ---- Install statistics (optional) ---------------------------------------------------------
 // Address of the owner's Google Apps Script web app (deploy/apps-script/Code.gs). Taken from, in order:
@@ -57,8 +53,6 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
-        manifestPlaceholders["linkHost"] = linkHost
-        manifestPlaceholders["linkPath"] = linkPath
         buildConfigField("long", "APP_VERSION_CODE", "${appVersionCode}L")
         buildConfigField("String", "APP_VERSION_NAME", "\"$appVersionName\"")
         buildConfigField("String", "STATS_URL", "\"$statsUrl\"")
@@ -131,6 +125,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     testImplementation("junit:junit:4.13.2")
+    // Needed by the existing recorder client tests after replacing the JDK-only HTTP test server.
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 

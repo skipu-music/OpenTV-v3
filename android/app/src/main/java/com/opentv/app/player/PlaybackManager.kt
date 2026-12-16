@@ -157,6 +157,9 @@ class PlaybackManager(
 
     /** The cushion still has to be applied to the stream that was just loaded. */
     private var cushionPending = false
+
+    /** After [reloadNow]: how far behind live to start again (-1 = not set: use the smooth-playback cushion). */
+    private var resumeBackMs = -1L
     private var defaultNetwork: Network? = null
     private val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -335,6 +338,7 @@ class PlaybackManager(
             )
             .build()
         clearTimeShift()
+        resumeBackMs = -1L
         cushionPending = bufferCushionSec > 0
         player.setMediaItem(item)
         player.prepare()
@@ -519,7 +523,9 @@ class PlaybackManager(
             return
         }
         cushionPending = false
-        val back = TimeShift.cushionBackMs(bufferCushionSec * 1000L, livePos)
+        val wanted = if (resumeBackMs >= 0L) resumeBackMs else bufferCushionSec * 1000L
+        resumeBackMs = -1L
+        val back = TimeShift.cushionBackMs(wanted, livePos)
         // Done before the first picture is shown, so there is no jump; if the stream keeps too little history, it plays at live.
         if (back > 0L) player.seekTo(TimeShift.seekPositionMs(livePos, back))
     }
@@ -562,24 +568,78 @@ class PlaybackManager(
     }
 
     // ---- quality / tracks / settings ----------------------------------------------------
+    /** [height] 0 = Auto (the player steps up and down with the connection); anything else = exactly that quality. */
     fun updateQualityCap(height: Int) {
+        val changed = qualityCap != height
         qualityCap = height
         prefs.qualityCap = height
         applyVideoConstraints()
+        // The new quality shows right away, not after the minute or two of picture that is already stored.
+        if (changed) reloadNow()
     }
 
     fun updateDataSaver(on: Boolean) {
+        val changed = dataSaver != on
         dataSaver = on
         prefs.dataSaver = on
         applyVideoConstraints()
+        if (changed) reloadNow()
     }
 
+    /**
+     * Auto (no fixed quality): only an upper limit, the player adapts below it. A fixed quality is pinned to exactly one
+     * picture size ([pinVideoQuality]), so a weak connection makes the picture wait instead of dropping to a lower one.
+     */
     private fun applyVideoConstraints() {
-        val cap = listOfNotNull(qualityCap.takeIf { it > 0 }, DATA_SAVER_MAX_HEIGHT.takeIf { dataSaver })
-            .minOrNull() ?: Int.MAX_VALUE
         trackSelector.parameters = trackSelector.buildUponParameters()
-            .setMaxVideoSize(Int.MAX_VALUE, cap)
+            .setMaxVideoSize(Int.MAX_VALUE, heightLimit())
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .build()
+        pinVideoQuality(player.currentTracks)
+    }
+
+    /** The tallest picture allowed: the fixed quality and/or the data saver's limit. */
+    private fun heightLimit(): Int =
+        listOfNotNull(qualityCap.takeIf { it > 0 }, DATA_SAVER_MAX_HEIGHT.takeIf { dataSaver }).minOrNull() ?: Int.MAX_VALUE
+
+    /** With a fixed quality, holds the player on the matching picture size of [tracks] (nothing to do in Auto). */
+    private fun pinVideoQuality(tracks: Tracks) {
+        if (qualityCap <= 0) return
+        val options = ArrayList<QualityPicker.Option>()
+        tracks.groups.forEachIndexed { gi, g ->
+            if (g.type != C.TRACK_TYPE_VIDEO || !g.isSupported) return@forEachIndexed
+            for (ti in 0 until g.length) {
+                if (!g.isTrackSupported(ti)) continue
+                val f = g.getTrackFormat(ti)
+                options.add(QualityPicker.Option(gi, ti, f.height, f.bitrate))
+            }
+        }
+        val chosen = QualityPicker.pick(options, heightLimit()) ?: return
+        val group = tracks.groups[chosen.group].mediaTrackGroup
+        val override = TrackSelectionOverride(group, listOf(chosen.track))
+        // Already pinned (this runs again after every track change): leave it, or the two would keep re-triggering.
+        if (trackSelector.parameters.overrides[group] == override) return
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .addOverride(override)
+            .build()
+    }
+
+    /**
+     * Loads the channel again, at the same place in the live window: the picture that is already stored (up to
+     * [BUFFER_MS]) is thrown away, so a new quality shows at once instead of when the old picture runs out.
+     */
+    private fun reloadNow() {
+        if (channel == null || recording != null || errorMessage != null) return
+        val state = player.playbackState
+        if (player.currentMediaItem == null || state == Player.STATE_IDLE || state == Player.STATE_ENDED) return
+        val back = behindLiveMs
+        val wasPlaying = player.playWhenReady
+        loadSource()
+        player.playWhenReady = wasPlaying // (loading starts playback: a paused channel stays paused)
+        // Back to where the viewer was (right at live counts as live): the same cushion logic as at tuning moves it there.
+        resumeBackMs = if (TimeShift.isLive(back)) 0L else back
+        cushionPending = true
     }
 
     fun selectAudio(index: Int?) = selectTrack(C.TRACK_TYPE_AUDIO, index)
@@ -609,6 +669,7 @@ class PlaybackManager(
             for (i in 0 until g.length) g.getTrackFormat(i).height.takeIf { it > 0 }?.let(heights::add)
         }
         videoHeights = heights.sortedDescending()
+        pinVideoQuality(tracks)
         audioOptions = optionsOf(tracks, C.TRACK_TYPE_AUDIO)
         captionOptions = optionsOf(tracks, C.TRACK_TYPE_TEXT)
     }

@@ -29,18 +29,14 @@ class MainActivity : ComponentActivity() {
                 OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
             }
         }
-        // Started from a link to the web version ("Open by default"). Not again after a recreate.
-        if (savedInstanceState == null) {
-            handleLinkIntent(intent)
-            handleOpenPlayerIntent(intent)
-        }
+        // Started from the small floating window's notification. Not again after a recreate.
+        if (savedInstanceState == null) handleOpenPlayerIntent(intent)
     }
 
-    /** The app is already running (launchMode singleTask) and a link is tapped. */
+    /** The app is already running (launchMode singleTask) and the small window or its notification is tapped. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleLinkIntent(intent)
         handleOpenPlayerIntent(intent)
     }
 
@@ -49,11 +45,6 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) != true) return
         intent?.removeExtra(EXTRA_OPEN_PLAYER) // not again after a recreate
         vm.openNowPlaying()
-    }
-
-    private fun handleLinkIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        intent?.data?.let { vm.handleLink(it) }
     }
 
     /** Coming back to the app: look for a newer release (throttled to every 30 minutes). */

@@ -14,7 +14,6 @@ import androidx.lifecycle.viewModelScope
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.data.ChannelRepository
 import com.opentv.app.data.Country
-import com.opentv.app.data.DeepLink
 import com.opentv.app.data.Genre
 import com.opentv.app.data.Library
 import com.opentv.app.data.Prefs
@@ -283,35 +282,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun closeRecording() {
         playback.stop()
         back()
-    }
-
-    /** Replace the back stack with Home followed by [screens]. */
-    private fun resetTo(vararg screens: Screen) {
-        stack.clear()
-        stack.add(Screen.Home)
-        screens.forEach { stack.add(it) }
-    }
-
-    /**
-     * Opens a link to the web version, e.g. https://skipu-music.github.io/OpenTV-v3/#/w/IN/ZeeBangla.in
-     * (that is what Android's "Open by default" sends to this app). The route lives in the URL fragment.
-     */
-    fun handleLink(uri: Uri) {
-        val link = DeepLink.parse(uri.encodedFragment) ?: return
-        viewModelScope.launch {
-            when (link) {
-                is DeepLink.Channel -> {
-                    val channels = repo.channels(link.cc)
-                    val channel = channels.firstOrNull { it.id == link.id } ?: return@launch
-                    val title = countries.firstOrNull { it.code == link.cc }?.name ?: link.cc
-                    resetTo(Screen.Country(link.cc))
-                    open(channel.toRef(), channels.map { it.toRef() }, title)
-                }
-                is DeepLink.Country -> resetTo(Screen.Country(link.cc))
-                is DeepLink.Genre -> resetTo(Screen.Genre(link.id))
-                DeepLink.Favorites -> resetTo(Screen.Favorites)
-            }
-        }
     }
 
     override fun onCleared() {

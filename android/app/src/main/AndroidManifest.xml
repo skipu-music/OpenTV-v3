@@ -45,18 +45,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
-            <!-- Links to the web version (https://<owner>.github.io/<repo>/...) open in this app.
-                 Host and path come from the GitHub repository name (see build.gradle.kts). -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="https"
-                    android:host="${linkHost}"
-                    android:pathPrefix="${linkPath}" />
-            </intent-filter>
         </activity>
 
         <!-- Keeps a recording going (and shows the "Recording..." notification) while the app is not on screen. -->

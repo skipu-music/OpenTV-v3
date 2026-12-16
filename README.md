@@ -23,7 +23,7 @@ cd site && python3 -m http.server  # open http://localhost:8000
 ## Features
 - **Bottom channel strip** (fullscreen, ☰ → grid button): a swipeable carousel that stays open until you close it. Back button returns to the previous menu.
 - **Filters**: current country, Recent, Favorites, any country, any genre. The country page also filters by genre.
-- **Quality**: tap the resolution badge (e.g. `720p`, next to LIVE at the bottom of the picture, small and full screen) to pick any resolution the stream offers, or Auto. **Audio** and **Captions** tracks (in Settings) when the stream has them (default: Auto).
+- **Quality**: tap the resolution badge (e.g. `720p`, next to LIVE at the bottom of the picture, small and full screen) to pick any resolution the stream offers, or Auto. **Auto** steps up and down with the connection; a **fixed resolution is pinned**: it shows at once (the stored picture is dropped and loaded again at the same place in the live window) and the player never drops to a lower one by itself, it waits ("buffering") when the connection is too weak. **Audio** and **Captions** tracks (in Settings) when the stream has them (default: Auto).
 - **Data saver**: caps Auto quality at 480p, shrinks the buffer, and skips channel logos.
 - Fill/Fit screen, sleep timer, picture-in-picture, mini player, favorites, recent channels, screen wake lock, lock-screen media controls.
 - **Small floating window**: when you leave the big player (Back) while a channel plays, it carries on in a small 16:9 window on top of the app's other
@@ -134,10 +134,6 @@ channel's first letter. The channel list itself is bundled in the APK; only the 
 **Player panels** – Settings (audio, captions, data saver, data readout, small floating window, smooth playback, clap control, recording, sleep timer), Quality (the resolution badge) and Record (the red dot: On this phone / On the server) open on the
 right side in full screen with no background, just text and ticks over the picture (inline they replace the channel list below the video, in the normal theme colours).
 
-**Open links in the app** – a link to the web version (`https://skipu-music.github.io/OpenTV-v3/#/w/IN/<channel>`, `#/c/IN`, `#/g/<genre>`, `#/fav`)
-opens the app on that channel / list. The link filter is built from the GitHub repository name (`build.gradle.kts`). To make Android open these links
-in the app without asking, see "Open web links in the app" below.
-
 Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording; `RecordSlots.kt` = the two-at-once rule), `server/` (recorder server for Render), `data/` (JSON repository,
 prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
 
@@ -206,19 +202,6 @@ Good to know:
 - The web app address is inside the APK, so anyone who digs it out can send fake records. They cannot **read** anything without `ADMIN_KEY`, and the
   script stops adding rows after 50,000. Keep `ADMIN_KEY` secret; change it (and redeploy) if it leaks.
 - Code: `stats/` (`StatsReporter`, `StatsApi`, `StatsPolicy` unit-tested), `ui/AdminScreen.kt`, `deploy/apps-script/Code.gs`.
-
-## Open web links in the app
-
-The app already accepts links to `https://skipu-music.github.io/OpenTV-v3/`. Two ways to make Android open them in the app:
-
-1. **By hand (works right away, per phone):** *Settings -> Apps -> OpenTV -> Open by default* -> turn on "Open supported links" and, if the link list is
-   empty, tap **Add link** and tick `skipu-music.github.io`.
-2. **Automatically for everyone (App Links verification):** Android trusts the app for a domain only if the domain publishes
-   `/.well-known/assetlinks.json`. GitHub Pages serves a project site (`.../OpenTV-v3/`) from the *user* site's root, so the file must live in a
-   separate repository named exactly **`skipu-music.github.io`**. Create it (public, Pages enabled from `main`) and upload the files from
-   `deploy/user-site/` (`.well-known/assetlinks.json`, `.nojekyll`, `index.html`). The file contains the SHA-256 fingerprint of the release key
-   (`36:5D:69:…:39:B4`). It only matches **release** APKs signed with that key, not debug builds. Check it at
-   `https://skipu-music.github.io/.well-known/assetlinks.json`; after installing a release APK Android verifies the domain by itself (can take a few minutes).
 
 ## Controls (web)
 | Action | Touch | Keyboard / mouse |
