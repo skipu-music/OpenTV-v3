@@ -26,14 +26,22 @@ fun parseUpdateInfo(text: String): UpdateInfo? = try {
     null
 }
 
+/** What asking GitHub for update.json came back with. */
+sealed interface FetchResult {
+    /** GitHub sent the file. */
+    data class Body(val text: String) : FetchResult
+
+    /** GitHub answered "not found": the project has not published a release yet, so there is nothing newer. */
+    data object NoRelease : FetchResult
+
+    /** No answer: offline, timeout, or any other reply. The next attempt comes soon. */
+    data object Failed : FetchResult
+}
+
 object UpdateChecker {
     private const val TIMEOUT_MS = 3_000
 
-    /**
-     * Downloads update.json. Returns null on any failure (offline, no release published yet = 404, ...)
-     * so a failed check never locks anybody out of the app.
-     */
-    suspend fun fetch(url: String): String? = withContext(Dispatchers.IO) {
+    suspend fun fetch(url: String): FetchResult = withContext(Dispatchers.IO) {
         try {
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
@@ -41,12 +49,16 @@ object UpdateChecker {
                 conn.readTimeout = TIMEOUT_MS
                 conn.instanceFollowRedirects = true // GitHub's "latest" URL redirects to the release asset
                 conn.setRequestProperty("Cache-Control", "no-cache")
-                if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+                when (conn.responseCode) {
+                    200 -> FetchResult.Body(conn.inputStream.bufferedReader().use { it.readText() })
+                    404 -> FetchResult.NoRelease
+                    else -> FetchResult.Failed
+                }
             } finally {
                 conn.disconnect()
             }
         } catch (e: Exception) {
-            null
+            FetchResult.Failed
         }
     }
 }

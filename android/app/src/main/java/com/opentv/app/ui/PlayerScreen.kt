@@ -92,6 +92,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,6 +104,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -124,6 +126,7 @@ import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.ClapAction
 import com.opentv.app.player.DataUsage
+import com.opentv.app.player.GestureMath
 import com.opentv.app.player.OfflineNote
 import com.opentv.app.player.PlaybackManager
 import com.opentv.app.player.TimeShift
@@ -137,14 +140,12 @@ import com.opentv.app.record.ServerPhase
 import com.opentv.app.ui.theme.Accent
 import com.opentv.app.ui.theme.Glass
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class Panel { None, Settings, Channels, Quality, Record }
 
 private const val CONTROLS_TIMEOUT_MS = 3500L
 private const val HUD_TIMEOUT_MS = 1300L
-private const val SWIPE_CHANNEL_PX = 160f
 
 /** Red of the record button and the "REC" dot. */
 private val RecordRed = Color(0xFFFF4D4D)
@@ -392,11 +393,55 @@ private fun VideoStage(
     // Live stream with enough history: show the rewind bar.
     val shiftShown = pm.timeShiftMs >= TimeShift.MIN_USEFUL_MS
 
-    // Volume / brightness gestures
+    // Touch gestures (the rules are in player/GestureEngine.kt; PlayerGestures does what they ask for)
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var volumeLevel by remember { mutableFloatStateOf(0f) }
-    var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
+    val controlsBridge = remember(ui) {
+        object : ControlsBridge {
+            private var panelBefore = Panel.None
+            private var visibleBefore = true
+
+            override fun singleTap() {
+                panelBefore = ui.panel
+                visibleBefore = ui.controlsVisible
+                if (ui.fullscreen && ui.panel != Panel.None) ui.panel = Panel.None
+                else ui.controlsVisible = !ui.controlsVisible
+            }
+
+            override fun restoreAfterDoubleTap() {
+                ui.panel = panelBefore
+                ui.controlsVisible = visibleBefore
+            }
+
+            override fun poke() = ui.poke()
+
+            override fun toast(hud: Hud) {
+                ui.hud = hud
+            }
+
+            override fun brightnessTouched() {
+                ui.brightnessTouched = true
+            }
+        }
+    }
+    val gestures = remember(pm, view, scope, controlsBridge) {
+        PlayerGestures(
+            pm = pm,
+            scope = scope,
+            view = view,
+            audio = audio,
+            window = { activity?.window },
+            systemBrightness = {
+                try {
+                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+                } catch (e: Settings.SettingNotFoundException) {
+                    0.5f
+                }
+            },
+            controls = controlsBridge,
+        )
+    }
 
     // ---- the aspect-ratio feature: cycle the video scaling mode and flash its name ----
     fun cycleScale() {
@@ -468,71 +513,24 @@ private fun VideoStage(
     SideEffect { ui.recordHandler = { mode -> beginRecording(mode) } }
 
     Box(modifier.background(Color.Black).clipToBounds()) {
-        PlayerVideo(pm)
-
-        // ---- gesture layer: tap = controls, double tap = play/pause,
-        //      swipe left/right = channel, swipe up/down = volume (right) / brightness (left) ----
+        // The picture follows the finger while it is dragged sideways (a channel swipe), fading and shrinking a little.
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            if (ui.fullscreen && ui.panel != Panel.None) ui.panel = Panel.None
-                            else ui.controlsVisible = !ui.controlsVisible
-                        },
-                        onDoubleTap = { pm.togglePlay(); ui.poke() },
-                    )
-                }
-                .pointerInput(Unit) {
-                    var axis = 0 // 0 undecided, 1 horizontal, 2 vertical
-                    var accX = 0f
-                    var accY = 0f
-                    var startLeft = false
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            axis = 0; accX = 0f; accY = 0f
-                            startLeft = start.x < size.width / 2f
-                            volumeLevel = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
-                            if (!ui.brightnessTouched) {
-                                val current = activity?.window?.attributes?.screenBrightness ?: -1f
-                                brightnessLevel = if (current >= 0f) current else try {
-                                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-                                } catch (e: Settings.SettingNotFoundException) {
-                                    0.5f
-                                }
-                            }
-                        },
-                        onDragEnd = {
-                            if (axis == 1 && abs(accX) > SWIPE_CHANNEL_PX) {
-                                pm.step(if (accX < 0) 1 else -1)
-                                ui.hud = Hud(if (accX < 0) "Next channel" else "Previous channel")
-                            }
-                            axis = 0
-                        },
-                        onDragCancel = { axis = 0 },
-                    ) { change, drag ->
-                        change.consume()
-                        accX += drag.x; accY += drag.y
-                        if (axis == 0 && (abs(accX) > 24f || abs(accY) > 24f)) axis = if (abs(accX) > abs(accY)) 1 else 2
-                        if (axis == 2) {
-                            val delta = -drag.y / size.height * 1.3f
-                            if (startLeft) {
-                                brightnessLevel = (brightnessLevel + delta).coerceIn(0.02f, 1f)
-                                ui.brightnessTouched = true
-                                activity?.window?.let { w ->
-                                    w.attributes = w.attributes.also { it.screenBrightness = brightnessLevel }
-                                }
-                                ui.hud = Hud("Brightness ${(brightnessLevel * 100).roundToInt()}%")
-                            } else {
-                                volumeLevel = (volumeLevel + delta).coerceIn(0f, 1f)
-                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, (volumeLevel * maxVolume).roundToInt(), 0)
-                                ui.hud = Hud("Volume ${(volumeLevel * 100).roundToInt()}%")
-                            }
-                        }
-                    }
+                .graphicsLayer {
+                    val dx = gestures.swipeDx
+                    translationX = GestureMath.swipeShift(dx)
+                    alpha = GestureMath.swipeAlpha(dx, size.width)
+                    scaleX = GestureMath.swipeScale(dx, size.width)
+                    scaleY = scaleX
                 },
-        )
+        ) {
+            PlayerVideo(pm)
+        }
+
+        // ---- gesture layer: tap = controls, double tap = +-10 s (sides) or play / pause (middle),
+        //      swipe left/right = channel, swipe up/down = volume (right) / brightness (left) ----
+        Box(Modifier.fillMaxSize().playerGestures(gestures, ignoreTopBottomEdges = fullscreen))
 
         // ---- status: spinner / error ----
         if (pm.errorMessage != null) {
@@ -752,6 +750,9 @@ private fun VideoStage(
                 }
             }
         }
+
+        // ---- gesture feedback: volume / brightness bars, seek flash, swipe hint, "Undo" (on top of everything) ----
+        GestureOverlays(gestures, fullscreen)
     }
 }
 

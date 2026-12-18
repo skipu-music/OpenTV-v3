@@ -1,0 +1,57 @@
+package com.opentv.app
+
+sealed interface Screen {
+    data object Home : Screen
+
+    /** All countries and genres (a tab of the bottom bar). */
+    data object Browse : Screen
+    data class Country(val code: String) : Screen
+    data class Genre(val id: String) : Screen
+    data object Favorites : Screen
+    data object Recent : Screen
+    data object Player : Screen
+
+    /** Hidden: the owner's install statistics (seven taps on the title of the home screen). */
+    data object Admin : Screen
+
+    /** The saved recordings. */
+    data object Recordings : Screen
+
+    /** Full-screen player for one saved recording (nothing but the picture and its controls). */
+    data object RecordingPlayer : Screen
+}
+
+/** The four tabs of the bottom bar. */
+enum class Tab(val label: String) {
+    HOME("Home"),
+    BROWSE("Browse"),
+    FAVORITES("Favorites"),
+    RECORDINGS("Recordings"),
+}
+
+/** Which screen belongs to which tab (pure, unit-tested). */
+object NavTabs {
+    fun screenOf(tab: Tab): Screen = when (tab) {
+        Tab.HOME -> Screen.Home
+        Tab.BROWSE -> Screen.Browse
+        Tab.FAVORITES -> Screen.Favorites
+        Tab.RECORDINGS -> Screen.Recordings
+    }
+
+    /** The tab that is lit up while [screen] is showing; null = the bottom bar is not shown (the player, the hidden statistics page). */
+    fun tabOf(screen: Screen): Tab? = when (screen) {
+        Screen.Home, Screen.Recent -> Tab.HOME
+        Screen.Browse, is Screen.Country, is Screen.Genre -> Tab.BROWSE
+        Screen.Favorites -> Tab.FAVORITES
+        Screen.Recordings -> Tab.RECORDINGS
+        Screen.Player, Screen.RecordingPlayer, Screen.Admin -> null
+    }
+
+    /** The back stack after tapping [tab]: Home first, so Back from a tab goes Home. */
+    fun stackFor(tab: Tab): List<Screen> =
+        if (tab == Tab.HOME) listOf(Screen.Home) else listOf(Screen.Home, screenOf(tab))
+
+    /** A screen that is the first page of its tab: it has no back arrow (the bar is the way around). */
+    fun isTabRoot(screen: Screen): Boolean =
+        screen == Screen.Home || screen == Screen.Browse || screen == Screen.Favorites || screen == Screen.Recordings
+}

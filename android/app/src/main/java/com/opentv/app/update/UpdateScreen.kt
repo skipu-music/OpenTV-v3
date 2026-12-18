@@ -22,7 +22,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +46,37 @@ fun CheckingScreen() {
             CircularProgressIndicator(Modifier.size(32.dp))
             Spacer(Modifier.height(12.dp))
             Text("Checking for updates…", color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+/**
+ * Shown when this install has never got the update information from GitHub (first start, or the app's data
+ * was cleared) and there is no internet yet. It goes away by itself the moment the information arrives.
+ */
+@Composable
+fun ConnectScreen(updater: UpdateManager) {
+    val cs = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize(), color = cs.background, contentColor = cs.onBackground) {
+        Column(
+            Modifier.fillMaxSize().systemBarsPadding().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("OpenTV", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(Modifier.size(32.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("Internet connection needed", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "OpenTV has to check once for its latest version before it can start. " +
+                    "Make sure mobile data or Wi-Fi is on and working: it continues by itself as soon as it can reach the update server.",
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = { updater.check(force = true) }) { Text("Try again") }
         }
     }
 }
@@ -78,15 +108,15 @@ fun UpdateScreen(updater: UpdateManager) {
             Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(72.dp), tint = cs.primary)
             Spacer(Modifier.height(16.dp))
             Text(
-                if (info.force) "Update required" else "Update available",
+                "Update required",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 color = cs.onBackground,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "OpenTV ${info.versionName} is ready. You are using ${BuildConfig.APP_VERSION_NAME}." +
-                    if (info.force) " Please update to keep watching." else "",
+                "OpenTV ${info.versionName} is ready. You are using ${BuildConfig.APP_VERSION_NAME}, " +
+                    "which can no longer be used. Please update to keep watching.",
                 color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -138,9 +168,6 @@ fun UpdateScreen(updater: UpdateManager) {
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 Text(buttonLabel, fontSize = 16.sp)
-            }
-            if (!info.force) {
-                TextButton(onClick = { updater.dismiss() }) { Text("Later") }
             }
         }
     }

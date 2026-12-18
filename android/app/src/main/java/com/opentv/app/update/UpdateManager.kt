@@ -4,6 +4,9 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
@@ -16,6 +19,7 @@ import com.opentv.app.BuildConfig
 import com.opentv.app.data.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,14 +27,19 @@ import java.io.File
 import java.io.IOException
 
 /**
- * In-app updater. On start it reads update.json from the project's latest GitHub release;
- * if that release is newer than this build, [shouldShow] turns true and the app shows the
- * update screen instead of its normal UI.
+ * In-app updater. It reads update.json from the project's latest GitHub release and keeps the last copy
+ * it got on the phone ([Prefs.updateJson]). If that release is newer than this build, [shouldShow] turns
+ * true and the app shows the update screen instead of its normal UI: there is no "Later", and because the
+ * saved copy is used at every launch it works without any internet too.
  *
- * A mandatory update installs itself: as soon as it is found, the APK is downloaded and handed to
- * Android's installer (see [ApkInstaller] for when Android does that without any dialog). An optional
- * update waits for the user to tap "Install". The very first time, Android asks the user once to allow
- * installs from this app; after that, no more taps are needed.
+ * It asks GitHub again
+ *  - at every launch / return to the app,
+ *  - the moment the phone gets internet (so "open the app offline, switch data on afterwards" does not help),
+ *  - every few minutes while the app lives, and soon again after a failed attempt (see [CheckSchedule]).
+ *
+ * The update installs itself: as soon as a newer release is known, the APK is downloaded and handed to
+ * Android's installer (see [ApkInstaller] for when Android does that without any dialog). The very first
+ * time, Android asks the user once to allow installs from this app; after that, no more taps are needed.
  */
 class UpdateManager(
     context: Context,
@@ -43,7 +52,14 @@ class UpdateManager(
     /** Newest release we know about: the last one seen online, so a pending update still blocks offline. */
     var info by mutableStateOf<UpdateInfo?>(prefs.updateJson?.let { parseUpdateInfo(it) }); private set
 
-    /** True only during the first moments of a launch while we wait for the check (max ~4 s). */
+    /**
+     * This install has heard from GitHub at least once. A new install, or one whose data was cleared, has not:
+     * it cannot know whether it is out of date, so [mustConnect] holds it back until the internet is there.
+     * (An install updated from an older version already has a saved update.json, which counts.)
+     */
+    var verified by mutableStateOf(prefs.updateVerified || prefs.updateJson != null); private set
+
+    /** True only during the first moments of a launch while we wait for the check (max ~4 s, 7 s on a first run). */
     var isChecking by mutableStateOf(true); private set
 
     var downloading by mutableStateOf(false); private set
@@ -51,42 +67,111 @@ class UpdateManager(
     var progress by mutableIntStateOf(-1); private set      // 0..100, -1 = unknown
     var error by mutableStateOf<String?>(null); private set
     var needsInstallPermission by mutableStateOf(false); private set
-    private var dismissed by mutableStateOf(false)
-    private var lastCheck = 0L
-    private var autoTried = false
+    private var lastAttempt = 0L
+    private var lastFailed = false
+    private var failures = 0
+    private var fetching = false
+    private var autoTriedFor = 0L
+    private var loop: Job? = null
+    private var wasValidated = false
 
-    val shouldShow: Boolean get() = UpdatePolicy.shouldShow(installedCode, info, dismissed)
+    val shouldShow: Boolean get() = UpdatePolicy.shouldShow(installedCode, info)
+
+    /** Nothing saved from GitHub yet and no internet to get it: the app waits (see [verified]). */
+    val mustConnect: Boolean get() = UpdatePolicy.gate(installedCode, info, verified) == Gate.CONNECT
+
+    /** Called by Android on its own thread whenever the phone's internet connection changes. */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            scope.launch { this@UpdateManager.check(force = true) }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (validated && !wasValidated) scope.launch { this@UpdateManager.check(force = true) }
+            wasValidated = validated
+        }
+
+        override fun onLost(network: Network) {
+            wasValidated = false
+        }
+    }
 
     init {
         InstallEvents.listener = ::onInstallResult
         check()
+        try {
+            appContext.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback)
+        } catch (e: RuntimeException) {
+            // no network information on this phone: the periodic check below still works
+        }
+        loop = scope.launch {
+            while (true) {
+                // A short tick, so that a failure that happens after the wait began is still retried soon (15 s, 30 s ...).
+                delay(LOOP_TICK_MS)
+                if (SystemClock.elapsedRealtime() - lastAttempt >= CheckSchedule.nextDelayMs(failures)) check()
+            }
+        }
     }
 
-    /** Stop listening for installer results (the ViewModel is being destroyed). */
+    /** Stop listening (the ViewModel is being destroyed). */
     fun release() {
         InstallEvents.listener = null
+        loop?.cancel()
+        try {
+            appContext.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
+        } catch (e: RuntimeException) {
+            // was never registered
+        }
     }
 
-    /** Re-check at most every 30 minutes unless [force]. */
+    /**
+     * Ask GitHub for update.json now, unless that was done a moment ago ([CheckSchedule]).
+     * [force] = the internet has just come back: ask even if the last attempt was only seconds ago.
+     */
     fun check(force: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (!force && lastCheck != 0L && now - lastCheck < STALE_MS) return
-        lastCheck = now
+        if (fetching || !CheckSchedule.due(now, lastAttempt, lastFailed, force)) return
+        lastAttempt = now
+        fetching = true
         scope.launch {
             // Never keep the user on the splash longer than a few seconds, whatever the network does.
             launch {
-                delay(SPLASH_MAX_MS)
+                delay(if (verified) SPLASH_MAX_MS else SPLASH_FIRST_RUN_MS)
                 isChecking = false
             }
-            val body = UpdateChecker.fetch(BuildConfig.UPDATE_URL)
-            val parsed = body?.let { parseUpdateInfo(it) }
-            if (parsed != null) {
+            val result = UpdateChecker.fetch(BuildConfig.UPDATE_URL)
+            fetching = false
+            var parsed: UpdateInfo? = null
+            when (result) {
+                is FetchResult.Body -> parsed = parseUpdateInfo(result.text)
+                FetchResult.NoRelease -> Unit
+                FetchResult.Failed -> Unit
+            }
+            if (result is FetchResult.Body && parsed != null) {
+                lastFailed = false
+                failures = 0
                 info = parsed
-                prefs.updateJson = body
+                prefs.updateJson = result.text
+                markVerified()
+            } else if (result is FetchResult.NoRelease) {
+                // GitHub answered: no release has been published yet, so nothing newer exists.
+                lastFailed = false
+                failures = 0
+                markVerified()
+            } else {
+                // A failed check (offline) is NOT "done": it is tried again soon.
+                lastFailed = true
+                failures++
             }
             isChecking = false
-            if (parsed != null) installAutomaticallyIfMandatory()
+            if (parsed != null) installAutomatically()
         }
+    }
+
+    private fun markVerified() {
+        verified = true
+        prefs.updateVerified = true
     }
 
     /** The app came to the foreground: continue an update that was waiting for the "allow installs" permission. */
@@ -97,18 +182,13 @@ class UpdateManager(
         }
     }
 
-    /** "Later" on an optional update. Mandatory updates ignore this. */
-    fun dismiss() {
-        dismissed = true
-    }
-
-    /** A mandatory update starts by itself (once per launch; after a failure the user taps "Try again"). */
-    private fun installAutomaticallyIfMandatory() {
+    /** A newer release starts installing by itself (once for each release; after a failure the user taps "Try again"). */
+    private fun installAutomatically() {
         val target = info ?: return
-        if (autoTried || downloading || installing) return
-        if (!target.force || !shouldShow) return
+        if (downloading || installing || !shouldShow) return
+        if (autoTriedFor == target.versionCode) return
         if (!appContext.packageManager.canRequestPackageInstalls()) return // needs the one-time permission first
-        autoTried = true
+        autoTriedFor = target.versionCode
         install()
     }
 
@@ -187,8 +267,12 @@ class UpdateManager(
     }
 
     private companion object {
-        const val STALE_MS = 30 * 60 * 1000L
         const val SPLASH_MAX_MS = 4_000L
+
+        /** Nothing saved yet (new install): the user cannot do anything before the first answer, so wait longer on slow links. */
+        const val SPLASH_FIRST_RUN_MS = 7_000L
+
+        const val LOOP_TICK_MS = 5_000L
         const val INSTALL_TIMEOUT_MS = 90_000L
     }
 }

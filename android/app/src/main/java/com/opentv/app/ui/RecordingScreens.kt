@@ -102,10 +102,9 @@ fun RecordingsScreen(vm: MainViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Text(
                 "Recordings",
-                Modifier.weight(1f),
+                Modifier.weight(1f).padding(start = 12.dp),
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = cs.onBackground,

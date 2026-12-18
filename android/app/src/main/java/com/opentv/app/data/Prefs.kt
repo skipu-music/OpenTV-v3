@@ -147,6 +147,14 @@ class Prefs(context: Context) {
         get() = sp.getString(K_UPDATE, null)
         set(value) = sp.edit().putString(K_UPDATE, value).apply()
 
+    /**
+     * True once this install has heard from GitHub about releases (also when GitHub said "no release yet").
+     * Not set on a new install or after the app's data was cleared: then the app waits for the internet once.
+     */
+    var updateVerified: Boolean
+        get() = sp.getBoolean(K_UPDATE_VERIFIED, false)
+        set(value) = sp.edit().putBoolean(K_UPDATE_VERIFIED, value).apply()
+
     var favorites: List<ChannelRef>
         get() = readRefs(K_FAVORITES)
         set(value) = writeRefs(K_FAVORITES, value)
@@ -206,6 +214,7 @@ class Prefs(context: Context) {
         private const val K_QUALITY = "quality_cap"
         private const val K_THEME = "dark_theme"
         private const val K_UPDATE = "update_json"
+        private const val K_UPDATE_VERIFIED = "update_verified"
         private const val K_FAVORITES = "favorites"
         private const val K_RECENTS = "recents"
     }

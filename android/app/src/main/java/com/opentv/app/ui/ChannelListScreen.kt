@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
+import com.opentv.app.NavTabs
 import com.opentv.app.Screen
 import com.opentv.app.data.ChannelRef
 
@@ -86,7 +89,11 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
 
     androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            if (NavTabs.isTabRoot(screen)) {
+                Spacer(Modifier.width(12.dp))
+            } else {
+                IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            }
             Text(
                 title,
                 Modifier.weight(1f),

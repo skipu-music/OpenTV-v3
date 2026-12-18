@@ -9,11 +9,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import com.opentv.app.ui.AdminScreen
+import com.opentv.app.ui.AppTabBar
+import com.opentv.app.ui.BrowseScreen
 import com.opentv.app.ui.ChannelListScreen
 import com.opentv.app.ui.HomeScreen
 import com.opentv.app.ui.NowPlayingBar
@@ -21,6 +24,7 @@ import com.opentv.app.ui.PlayerScreen
 import com.opentv.app.ui.RecordingPlayerScreen
 import com.opentv.app.ui.RecordingsScreen
 import com.opentv.app.update.CheckingScreen
+import com.opentv.app.update.ConnectScreen
 import com.opentv.app.update.UpdateScreen
 
 @Composable
@@ -37,6 +41,11 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
     }
     if (updater.isChecking) {
         CheckingScreen()
+        return
+    }
+    // Nothing saved from GitHub yet (new install / cleared data) and no internet: wait here until it arrives.
+    if (updater.mustConnect) {
+        ConnectScreen(updater)
         return
     }
 
@@ -77,10 +86,19 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
             color = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onBackground,
         ) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            // The bottom bar (Home, Browse, Favorites, Recordings) draws under the system navigation bar itself;
+            // screens without it keep clear of that bar by padding.
+            val tab = NavTabs.tabOf(screen)
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .then(if (tab == null) Modifier.navigationBarsPadding() else Modifier),
+            ) {
                 Box(Modifier.weight(1f)) {
                     when (screen) {
                         Screen.Home -> HomeScreen(vm)
+                        Screen.Browse -> BrowseScreen(vm)
                         Screen.Admin -> AdminScreen(vm)
                         Screen.Recordings -> RecordingsScreen(vm)
                         else -> ChannelListScreen(vm, screen)
@@ -93,6 +111,9 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                         onOpen = { vm.navigate(if (playback.recording != null) Screen.RecordingPlayer else Screen.Player) },
                         onClose = { playback.stop() },
                     )
+                }
+                if (tab != null) {
+                    AppTabBar(selected = tab, recording = vm.recorder.lives.isNotEmpty(), onSelect = { vm.selectTab(it) })
                 }
             }
         }

@@ -44,6 +44,19 @@ round white logos with names, the playing channel marked with a green ring and a
 back (list / Recent / Favorites) and close. There is no panel or filter box: only logos, names and icons over the picture
 (with a soft text shadow). Back or the same button leaves full screen.
 
+**TV-style home and navigation** – the home screen has a big banner (what plays now / "Continue watching" / a favorite), then rows of
+channel cards (continue watching, favorites), genres and the biggest countries; the search box turns the rows into results. A bottom bar has
+**Home, Browse** (every genre and country), **Favorites** and **Recordings** (its icon is red while something records). Logic: `Screen.kt` (`NavTabs`, unit-tested),
+`ui/HomeScreen.kt`, `ui/BrowseScreen.kt`, `ui/Cards.kt`.
+
+**Player gestures** – the rules are a pure state machine (`player/GestureEngine.kt`, unit-tested), the screen part is `ui/PlayerGestureHost.kt` + `GestureOverlays.kt`:
+- *Tap* shows / hides the controls at once. *Double tap* on the left / right third jumps 10 s back / forward (more taps add more: 20 s, 30 s ...; on live TV this
+  uses the rewind buffer), double tap in the middle = pause / play.
+- *Swipe left / right*: the picture follows the finger (fading a little), a label names the channel behind it, and letting go past the threshold - or a quick flick -
+  switches the channel (slides out, the new one slides in). A bar then names the channel with **UNDO** for 3.5 s.
+- *Drag up / down* on the left half = brightness, on the right half = volume: a vertical bar with the percent, a soft vibration every 10 % and a stronger one at the ends.
+- In full screen, touches within 20 dp of the left / right edge and 24 dp of the top / bottom edge are ignored, so the system gestures and palm touches do nothing.
+
 **Rewind live TV** – on a live channel the controls get a seek bar above the buttons: drag it left to watch up to **2 minutes** behind live,
 tap **LIVE** / **GO LIVE** (or drag to the right end) to jump back. How far you can go depends on the channel: an HLS stream only offers the
 segments its own server still lists, so a channel that keeps 30 s of history lets you go back about 20 s (a safety margin is kept) and a channel
@@ -148,7 +161,8 @@ Android's installer. The user does not have to tap anything except, **once ever*
 What Android allows (it decides, not the app): on **Android 12 and newer** an app that updates *itself* and has that permission is installed with
 **no dialog at all** (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, `ApkInstaller.kt`); the app closes while it updates and the user opens it again.
 On **Android 11 and older**, and on phones whose maker adds its own installer screen, Android still shows its own "Update this app?" dialog (one tap).
-An app can never bypass that. With *force* unticked the update screen waits for the user to tap **Install update** (or **Later**).
+An app can never bypass that. There is no "Later" any more: **every newer release blocks the old version** (the *force* box is still read from `update.json`
+but no longer changes anything). The screen offers **Install update** (and, if the app is allowed to, starts the download by itself).
 
 **One-time setup**
 1. Create the permanent signing key on your computer: `bash scripts/make-keystore.sh` (needs Java). It prints the values for step 2.
@@ -158,8 +172,8 @@ An app can never bypass that. With *force* unticked the update screen waits for 
 
 **Every release**
 1. Push your changes to `main`.
-2. *Actions -> "Publish update (signed APK)" -> Run workflow*. Type the "What's new" text; leave *force* ticked to block the app until users update
-   (untick it to let them tap "Later").
+2. *Actions -> "Publish update (signed APK)" -> Run workflow*. Type the "What's new" text and leave *force* **ticked** (copies installed before
+   the "no Later" version still read it: ticked = they show no "Later" button either).
 3. The workflow builds a signed APK and publishes the GitHub Release `v<number>` containing `OpenTV.apk` and `update.json`
    (version, download link, SHA-256, notes). The version number is the workflow run number, so every release is newer than the last.
 
@@ -167,8 +181,16 @@ An app can never bypass that. With *force* unticked the update screen waits for 
 - Only copies that already contain this updater can receive the notice. Install the first signed release by hand once.
 - Debug APKs from the *Build Android APK* workflow are signed with a throw-away key. Android cannot install a release over them,
   so uninstall a debug build before installing the first signed release. After that, updates install over each other normally.
-- If the check fails (no internet, or no release published yet) the app starts normally. After a successful check the last known
-  update is remembered, so a pending mandatory update still blocks the app while offline.
+- **Old versions cannot be used.** The app asks GitHub for `update.json` at start, every time the app comes back to the screen, **the moment the internet
+  comes back** (a network callback), and every 5 minutes while it is open; a failed attempt (offline) counts as "not done" and is repeated after 15 s, 30 s ...
+  The last downloaded copy is saved, so once a newer release is known, the old version is blocked **also offline** (data off, flight mode): the update
+  screen shows at every start and playback stops at once (also the small floating window).
+- **A new install, or one whose data was cleared, has no saved copy**: it cannot know whether it is out of date, so it shows
+  **"Internet connection needed"** (with a *Try again* button) until the first successful download, then continues by itself.
+  An install updated from an older version keeps its saved copy.
+- A release that does not exist yet (GitHub answers 404) counts as an answer: nothing newer exists and the app starts normally.
+- Limit: copies installed **before** this behaviour (for example 1.0.7 or 1.0.14) cannot be changed from outside; the rule works from the first version that contains it.
+  Logic: `update/UpdatePolicy` (`Gate`), `update/CheckSchedule.kt` (both pure, unit-tested), `update/UpdateManager.kt`.
 - Google Play users should rely on Play's own update mechanism instead; this updater is for APKs installed outside the store.
 
 ## Install statistics (how many phones, which models)

@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,10 +19,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,17 +39,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
 import com.opentv.app.Screen
+import com.opentv.app.Tab
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.stats.SecretTaps
 
+private val RecordingRed = Color(0xFFFF4D4D)
+private val HeroTop = Color(0xFF1E5FBF)
+private val HeroBottom = Color(0xFF0B1F3F)
+
+/** How many countries the "Popular countries" row shows (the Browse tab has all of them). */
+private const val POPULAR_COUNTRIES = 20
+
+/**
+ * The home screen, in the style of a TV app: a big "continue watching" banner, then rows of channel cards
+ * (recent, favorites), genres and the biggest countries. Typing in the search box swaps the rows for results.
+ */
 @Composable
 fun HomeScreen(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
@@ -53,14 +71,19 @@ fun HomeScreen(vm: MainViewModel) {
     LaunchedEffect(query) { results = vm.repo.search(query) }
 
     val q = query.trim().lowercase()
-    val countries = if (q.isEmpty()) vm.countries else vm.countries.filter { it.name.lowercase().contains(q) }
+    val showLogo = !vm.playback.dataSaver
+    val playingId = vm.playback.channel?.id
+    val recents = vm.library.recents.toList()
+    val favorites = vm.library.favorites.toList()
+    val matchingCountries = if (q.isEmpty()) emptyList() else vm.countries.filter { it.name.lowercase().contains(q) }
+    val popularCountries = remember(vm.countries) { vm.countries.sortedByDescending { it.count }.take(POPULAR_COUNTRIES) }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "OpenTV",
                     Modifier
@@ -70,9 +93,12 @@ fun HomeScreen(vm: MainViewModel) {
                             if (secretTaps.tap(System.currentTimeMillis())) vm.navigate(Screen.Admin)
                         },
                     fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = cs.primary,
                 )
+                if (vm.recorder.lives.isNotEmpty()) {
+                    RecordingPill { vm.selectTab(Tab.RECORDINGS) }
+                }
                 ThemeToggle(vm)
             }
         }
@@ -80,13 +106,13 @@ fun HomeScreen(vm: MainViewModel) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 singleLine = true,
                 placeholder = {
                     Text("Search channels or countries", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(28.dp),
             )
         }
 
@@ -95,91 +121,99 @@ fun HomeScreen(vm: MainViewModel) {
                 Text(
                     if (vm.dataLoading) "Loading channels…"
                     else "Channel data is missing from this build. Run node scripts/build-data.mjs, then rebuild.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
                     color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 24.dp),
                 )
             }
             return@LazyColumn
         }
 
-        if (results.isNotEmpty()) {
-            item { Header("Channels") }
-            items(results) { ref -> vm.channelRow(ref, results, "Search") }
+        if (q.isNotEmpty()) {
+            if (results.isNotEmpty()) {
+                item { SectionHeader("Channels") }
+                items(results) { ref ->
+                    Row(Modifier.padding(horizontal = 16.dp)) { vm.channelRow(ref, results, "Search") }
+                }
+            }
+            if (matchingCountries.isNotEmpty()) {
+                item { SectionHeader("Countries") }
+                items(matchingCountries) { c ->
+                    BrowseCard(
+                        flagEmoji(c.code),
+                        c.name,
+                        c.count,
+                        onClick = { vm.navigate(Screen.Country(c.code)) },
+                        modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+                    )
+                }
+            }
+            if (results.isEmpty() && matchingCountries.isEmpty()) {
+                item {
+                    Text(
+                        "Nothing found for \"${query.trim()}\".",
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            return@LazyColumn
         }
 
-        if (q.isEmpty()) {
+        // ---- the banner ----
+        item { Hero(vm, recents, favorites, showLogo) }
+
+        // ---- rows of channel cards ----
+        if (recents.isNotEmpty()) {
+            item { SectionHeader("Continue watching") { vm.navigate(Screen.Recent) } }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ShortcutCard("Favorites", vm.library.favorites.size, Icons.Filled.Star, Modifier.weight(1f)) {
-                        vm.navigate(Screen.Favorites)
-                    }
-                    ShortcutCard("Recent", vm.library.recents.size, Icons.Filled.History, Modifier.weight(1f)) {
-                        vm.navigate(Screen.Recent)
-                    }
-                }
+                ChannelRowOfCards(vm, recents, "Recent", favorites, playingId, showLogo)
             }
+        }
+        if (favorites.isNotEmpty()) {
+            item { SectionHeader("My favorites") { vm.selectTab(Tab.FAVORITES) } }
             item {
-                // Saved recordings; the dot is red while a channel is being recorded.
-                val running = vm.recorder.lives.size
-                val recording = running > 0
-                ShortcutCard(
-                    if (running > 1) "Recordings · recording $running now" else if (recording) "Recordings · recording now" else "Recordings",
-                    vm.recorder.recordings.count { it.bytes > 0L },
-                    Icons.Filled.FiberManualRecord,
-                    Modifier.fillMaxWidth(),
-                    iconTint = if (recording) Color(0xFFFF4D4D) else null,
-                ) { vm.navigate(Screen.Recordings) }
+                ChannelRowOfCards(vm, favorites, "Favorites", favorites, playingId, showLogo)
             }
-            if (vm.library.recents.isNotEmpty()) {
-                item { Header("Continue watching") }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(vm.library.recents) { ref ->
-                            RecentTile(ref, !vm.playback.dataSaver) { vm.open(ref, vm.library.recents.toList(), "Recent") }
-                        }
-                    }
-                }
-            }
-            if (vm.genres.isNotEmpty()) {
-                item { Header("Genres") }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(vm.genres) { g ->
-                            Text(
-                                g.name,
-                                Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(cs.surfaceVariant)
-                                    .clickable { vm.navigate(Screen.Genre(g.id)) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                color = cs.onSurface,
-                                maxLines = 1,
-                            )
-                        }
+        }
+        if (vm.genres.isNotEmpty()) {
+            item { SectionHeader("Genres") { vm.selectTab(Tab.BROWSE) } }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(vm.genres) { g ->
+                        Text(
+                            g.name,
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(cs.surfaceVariant)
+                                .clickable { vm.navigate(Screen.Genre(g.id)) }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            color = cs.onSurface,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         }
-
-        item { Header("Countries") }
-        items(countries) { c ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .cardStyle()
-                    .clickable { vm.navigate(Screen.Country(c.code)) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(flagEmoji(c.code), fontSize = 22.sp)
-                Text(
-                    c.name,
-                    Modifier.weight(1f).padding(start = 12.dp),
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(c.count.toString(), color = cs.onSurfaceVariant)
+        if (popularCountries.isNotEmpty()) {
+            item { SectionHeader("Popular countries") { vm.selectTab(Tab.BROWSE) } }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(popularCountries) { c ->
+                        BrowseCard(
+                            flagEmoji(c.code),
+                            c.name,
+                            c.count,
+                            onClick = { vm.navigate(Screen.Country(c.code)) },
+                            modifier = Modifier.width(190.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -187,7 +221,7 @@ fun HomeScreen(vm: MainViewModel) {
             item {
                 Text(
                     "Installs are counted anonymously (phone model and Android version only).",
-                    Modifier.padding(top = 12.dp),
+                    Modifier.padding(horizontal = 16.dp),
                     color = cs.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
@@ -196,69 +230,121 @@ fun HomeScreen(vm: MainViewModel) {
     }
 }
 
+/** One horizontally scrolling row of channel cards; tapping one plays it with this row as the next / previous list. */
 @Composable
-private fun Header(text: String) {
-    Text(
-        text,
-        Modifier.padding(top = 12.dp),
-        fontSize = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onBackground,
-    )
-}
-
-/** Favorites / Recent shortcut. Label and count are stacked so a long label never wraps mid-word. */
-@Composable
-private fun ShortcutCard(
-    label: String,
-    count: Int,
-    icon: ImageVector,
-    modifier: Modifier,
-    iconTint: Color? = null,
-    onClick: () -> Unit,
+private fun ChannelRowOfCards(
+    vm: MainViewModel,
+    list: List<ChannelRef>,
+    title: String,
+    favorites: List<ChannelRef>,
+    playingId: String?,
+    showLogo: Boolean,
 ) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        modifier
-            .cardStyle()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(icon, null, tint = iconTint ?: cs.primary)
-        Column(Modifier.padding(start = 10.dp)) {
-            Text(
-                label,
-                color = cs.onSurface,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+        items(list) { ref ->
+            ChannelCard(
+                ref = ref,
+                showLogo = showLogo,
+                isPlaying = ref.id == playingId,
+                isFavorite = favorites.any { it.id == ref.id },
+                onClick = { vm.open(ref, list, title) },
             )
-            Text(count.toString(), color = cs.onSurfaceVariant, fontSize = 12.sp)
         }
     }
 }
 
-/** Small tile used in the "Continue watching" row. */
+/** Red "REC" pill at the top while something is being recorded; it opens the recordings. */
 @Composable
-private fun RecentTile(ref: ChannelRef, showLogo: Boolean, onClick: () -> Unit) {
-    Column(
+private fun RecordingPill(onClick: () -> Unit) {
+    Row(
         Modifier
-            .width(96.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(50))
+            .background(RecordingRed.copy(alpha = 0.18f))
             .clickable(onClick = onClick)
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelLogo(ref, showLogo, Modifier.size(64.dp))
-        Text(
-            ref.name,
-            Modifier.padding(top = 6.dp),
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 12.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Icon(Icons.Filled.FiberManualRecord, null, Modifier.size(10.dp), RecordingRed)
+        Text("REC", Modifier.padding(start = 4.dp), color = RecordingRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * The big banner: the channel that plays now, else the one watched last, else a favorite; for a new
+ * user a welcome that leads to Browse.
+ */
+@Composable
+private fun Hero(vm: MainViewModel, recents: List<ChannelRef>, favorites: List<ChannelRef>, showLogo: Boolean) {
+    val playing = vm.playback.channel?.toRef()
+    val (ref, label) = when {
+        playing != null -> playing to "NOW PLAYING"
+        recents.isNotEmpty() -> recents.first() to "CONTINUE WATCHING"
+        favorites.isNotEmpty() -> favorites.first() to "FROM YOUR FAVORITES"
+        else -> null to "WELCOME"
+    }
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(HeroTop, HeroBottom)))
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (ref != null) {
+            ChannelLogo(
+                ref,
+                showLogo,
+                Modifier.size(96.dp),
+                shape = RoundedCornerShape(18.dp),
+                background = LogoTile,
+                contentPadding = 10.dp,
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = if (ref != null) 16.dp else 0.dp)) {
+            Text(label, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                ref?.name ?: "Watch live TV from all over the world",
+                Modifier.padding(top = 2.dp),
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = {
+                        when {
+                            ref == null -> vm.selectTab(Tab.BROWSE)
+                            playing != null -> vm.navigate(Screen.Player)
+                            else -> {
+                                val fromRecents = recents.any { it.id == ref.id }
+                                vm.open(ref, if (fromRecents) recents else favorites, if (fromRecents) "Recent" else "Favorites")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = HeroBottom),
+                ) {
+                    if (ref != null) Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
+                    Text(if (ref != null) "Play" else "Browse channels", Modifier.padding(start = if (ref != null) 4.dp else 0.dp))
+                }
+                if (ref != null) {
+                    val fav = vm.library.isFavorite(ref.id)
+                    IconButton(onClick = { vm.library.toggleFavorite(ref) }) {
+                        Icon(
+                            if (fav) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            if (fav) "Remove favorite" else "Add favorite",
+                            tint = if (fav) Color(0xFFFFC107) else Color.White,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -34,24 +34,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-sealed interface Screen {
-    data object Home : Screen
-    data class Country(val code: String) : Screen
-    data class Genre(val id: String) : Screen
-    data object Favorites : Screen
-    data object Recent : Screen
-    data object Player : Screen
-
-    /** Hidden: the owner's install statistics (seven taps on the title of the home screen). */
-    data object Admin : Screen
-
-    /** The saved recordings. */
-    data object Recordings : Screen
-
-    /** Full-screen player for one saved recording (nothing but the picture and its controls). */
-    data object RecordingPlayer : Screen
-}
-
 /**
  * Holds everything that must survive configuration changes: the ExoPlayer (so playback
  * continues while browsing), the library, and a tiny navigation back stack.
@@ -102,7 +84,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun somethingPlays(): Boolean = playback.channel != null || playback.recording != null
     private fun onBigPlayer(): Boolean = current is Screen.Player || current is Screen.RecordingPlayer
-    private fun appBlocked(): Boolean = updater.shouldShow || updater.isChecking
+    private fun appBlocked(): Boolean = updater.shouldShow || updater.isChecking || updater.mustConnect
 
     /** True when the "show the channel in a small window?" question should be on screen. */
     val shouldAskOverlay: Boolean
@@ -241,6 +223,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged()
                 .collect { floating.updateTitle(it) }
         }
+        // A newer release (or a missing update check) blocks the whole app: whatever plays, also in the small window, stops at once.
+        viewModelScope.launch {
+            snapshotFlow { updater.shouldShow || updater.mustConnect }
+                .distinctUntilChanged()
+                .collect { blocked -> if (blocked) playback.stop() }
+        }
         recorder.refresh()
         recorder.resume() // server recordings that are still running or still to be saved on the phone
         // Anonymous install statistics: at most once a day, silently, and only if the owner set them up.
@@ -264,6 +252,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    /** A tab of the bottom bar: the back stack becomes "Home, then the tab" (so Back from a tab goes Home). */
+    fun selectTab(tab: Tab) {
+        val target = NavTabs.stackFor(tab)
+        if (stack.toList() == target) return
+        stack.clear()
+        stack.addAll(target)
     }
 
     /** Tune [ref] (using [list], named [title], for next/previous and the player's channel list) and show the player. */
