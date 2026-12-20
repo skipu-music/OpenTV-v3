@@ -71,6 +71,7 @@ import com.opentv.app.player.VideoLayout
 import com.opentv.app.record.PendingJob
 import com.opentv.app.record.ServerPhase
 import com.opentv.app.record.Recording
+import com.opentv.app.record.RecordPlanForm
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingState
 import com.opentv.app.ui.theme.Accent
@@ -161,8 +162,12 @@ fun RecordingsScreen(vm: MainViewModel) {
                         livePhase = live?.serverPhase,
                         liveDuration = live?.durationMs ?: 0L,
                         liveBytes = live?.bytes ?: 0L,
+                        liveTimer = live?.let { RecordPlanForm.liveNote(it.plan, it.paused, it.skipping, it.timelineMs) },
+                        livePaused = live?.paused ?: false,
+                        livePausable = live != null && live.pausable && !live.stopping,
                         download = download,
                         showLogo = !vm.playback.dataSaver,
+                        onTogglePause = { live?.let { recorder.setPaused(it.channelId, !it.paused) } },
                         onStop = { live?.let { recorder.stop(it.channelId) } },
                         onRetry = { recorder.retryServerJob(job) },
                         onDelete = { toDiscard = job },
@@ -176,9 +181,13 @@ fun RecordingsScreen(vm: MainViewModel) {
                         active = isActive,
                         activeDuration = live?.durationMs ?: 0L,
                         activeBytes = live?.bytes ?: 0L,
+                        activeTimer = live?.let { RecordPlanForm.liveNote(it.plan, it.paused, it.skipping, it.timelineMs) },
+                        activePaused = live?.paused ?: false,
+                        activePausable = live != null && live.pausable && !live.stopping,
                         showLogo = !vm.playback.dataSaver,
                         onPlay = { if (!isActive && rec.isPlayable) vm.openRecording(rec) },
                         onDelete = { toDelete = rec },
+                        onTogglePause = { live?.let { recorder.setPaused(it.channelId, !it.paused) } },
                         onStop = { recorder.stop(rec.channelId) },
                     )
                 }
@@ -236,8 +245,12 @@ private fun ServerJobRow(
     livePhase: ServerPhase?,
     liveDuration: Long,
     liveBytes: Long,
+    liveTimer: String?,
+    livePaused: Boolean,
+    livePausable: Boolean,
     download: com.opentv.app.record.DownloadInfo?,
     showLogo: Boolean,
+    onTogglePause: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
@@ -267,10 +280,13 @@ private fun ServerJobRow(
                         color = RecordingRed,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 2,
                     )
                     if (livePhase != null && livePhase != ServerPhase.RECORDING && liveStatus != null) {
                         Text(liveStatus, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 3)
+                    }
+                    if (liveTimer != null) {
+                        Text(liveTimer, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
                     }
                 }
                 download != null -> {
@@ -291,9 +307,20 @@ private fun ServerJobRow(
             }
         }
         when {
-            isLive -> IconButton(onClick = onStop) {
-                Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)
+            isLive -> Row(verticalAlignment = Alignment.CenterVertically) {
+                if (livePausable) {
+                    IconButton(onClick = onTogglePause) {
+                        Icon(
+                            if (livePaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                            if (livePaused) "Resume recording" else "Pause recording",
+                            tint = cs.onSurface,
+                        )
+                    }
+                }
+                IconButton(onClick = onStop) {
+                    Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)
+                    }
                 }
             }
             else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -314,9 +341,13 @@ private fun RecordingRow(
     active: Boolean,
     activeDuration: Long,
     activeBytes: Long,
+    activeTimer: String?,
+    activePaused: Boolean,
+    activePausable: Boolean,
     showLogo: Boolean,
     onPlay: () -> Unit,
     onDelete: () -> Unit,
+    onTogglePause: () -> Unit,
     onStop: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -346,8 +377,11 @@ private fun RecordingRow(
                     color = RecordingRed,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
+                if (activeTimer != null) {
+                    Text(activeTimer, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
+                }
             } else {
                 Text(
                     RecordingFormat.duration(duration) + " · " + DataUsage.format(size),
@@ -361,6 +395,15 @@ private fun RecordingRow(
             }
         }
         if (active) {
+            if (activePausable) {
+                IconButton(onClick = onTogglePause) {
+                    Icon(
+                        if (activePaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        if (activePaused) "Resume recording" else "Pause recording",
+                        tint = cs.onSurface,
+                    )
+                }
+            }
             IconButton(onClick = onStop) {
                 Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)

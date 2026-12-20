@@ -1,0 +1,53 @@
+name: Check streams
+
+# Tests every stream the app offers every few hours and publishes the list of channels that do not work
+# (branch "status", file stream-status.txt). The app downloads that file each time it opens and hides the
+# channels on it; a channel that works again is not listed by the next run, so it comes back by itself.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: check-streams
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build channel data
+        run: node scripts/build-data.mjs
+
+      - name: Test the checker itself
+        run: node --test scripts/test/stream-probe.test.mjs
+
+      # Exit code 2 = so many channels look dead that the check itself probably failed: nothing is published and
+      # the previous list stays in use.
+      - name: Test the streams
+        run: node scripts/check-streams.mjs --data site/data --out status/stream-status.txt --budget-min 40
+
+      - name: Publish the list (branch "status")
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd status
+          git init -q -b status
+          git config user.name "opentv-status-bot"
+          git config user.email "opentv-status-bot@users.noreply.github.com"
+          git add stream-status.txt
+          git commit -q -m "Stream status $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" status

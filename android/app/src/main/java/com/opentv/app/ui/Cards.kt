@@ -56,11 +56,12 @@ fun ChannelCard(
     isFavorite: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp = 136.dp,
+    width: Dp? = 136.dp,
 ) {
     val cs = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)
-    Column(modifier.width(width).clip(shape).clickable(onClick = onClick)) {
+    // a row of cards has a fixed width; in a grid (width = null) the card fills its cell
+    Column(modifier.then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).clip(shape).clickable(onClick = onClick)) {
         Box(
             Modifier
                 .fillMaxWidth()

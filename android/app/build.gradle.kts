@@ -58,6 +58,8 @@ android {
         buildConfigField("String", "STATS_URL", "\"$statsUrl\"")
         buildConfigField("String", "RECORDER_URL", "\"$recorderUrl\"")
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/$githubRepo/releases/latest/download/update.json\"")
+        // The list of channels whose streams do not work, published by .github/workflows/check-streams.yml (branch "status").
+        buildConfigField("String", "STATUS_URL", "\"https://raw.githubusercontent.com/$githubRepo/status/stream-status.txt\"")
     }
 
     // The release key must stay the same forever: Android only installs an update over an app that was

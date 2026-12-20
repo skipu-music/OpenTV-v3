@@ -1,5 +1,12 @@
 package com.opentv.app.update
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,29 +30,39 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.BuildConfig
+import com.opentv.app.R
 
-/** Shown for a moment at launch while the app asks the server whether a newer version exists. */
+/**
+ * Shown for a moment at launch while the app asks the server whether a newer version exists: just the OpenTV icon,
+ * breathing gently. (The check itself runs exactly as before; it only has no words on screen.)
+ */
 @Composable
 fun CheckingScreen() {
     val cs = MaterialTheme.colorScheme
+    val pulse = rememberInfiniteTransition(label = "splash")
+    val scale by pulse.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "splash-scale",
+    )
     Surface(Modifier.fillMaxSize(), color = cs.background, contentColor = cs.onBackground) {
-        Column(
-            Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text("OpenTV", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = cs.primary)
-            Spacer(Modifier.height(20.dp))
-            CircularProgressIndicator(Modifier.size(32.dp))
-            Spacer(Modifier.height(12.dp))
-            Text("Checking for updates…", color = cs.onSurfaceVariant)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Image(
+                painter = painterResource(R.drawable.opentv_icon),
+                contentDescription = "OpenTV",
+                modifier = Modifier.size(132.dp).graphicsLayer(scaleX = scale, scaleY = scale),
+            )
         }
     }
 }

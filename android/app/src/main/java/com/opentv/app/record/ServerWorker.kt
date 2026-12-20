@@ -24,6 +24,9 @@ interface ServerListener {
 
     /** [awayLeftMs]: how long the server waits for the phone before it stops by itself (null = unknown). */
     fun onUpdate(phase: ServerPhase, job: ServerJob?, awayLeftMs: Long?)
+
+    /** Pause cannot be done: the server is an older version that does not know it. */
+    fun onPauseUnsupported() {}
 }
 
 class LiveResult(
@@ -53,6 +56,9 @@ class LiveResult(
 
         /** The viewer stopped before the server had even answered. */
         CANCELLED_EARLY,
+
+        /** The server is an older version that would ignore the viewer's timer; the job was stopped and removed. */
+        TIMER_UNSUPPORTED,
     }
 }
 
@@ -86,6 +92,8 @@ class ServerWorker(
     private val isOnline: () -> Boolean,
     private val isCancelled: () -> Boolean,
     private val listener: ServerListener,
+    /** True while the viewer wants the recording paused. */
+    private val wantPaused: () -> Boolean = { false },
 ) {
     /**
      * [startedAtMs] is when the viewer pressed record (phone calendar time). [existing] continues a job that is
@@ -113,23 +121,51 @@ class ServerWorker(
                 }
             }
             listener.onCreated(job)
+            if (!request.plan.isPlain && job.stopAfterMs == null) {
+                // An older server ignores the timer and would record until something else stops it: do not let that happen.
+                try {
+                    api.stop(job.id, null)
+                    api.delete(job.id)
+                } catch (e: Exception) {
+                    // it stops by itself when the phone is away
+                }
+                return LiveResult(job, LiveResult.How.TIMER_UNSUPPORTED, TIMER_UNSUPPORTED_TEXT, null)
+            }
         }
 
         var current: ServerJob = job
+        var sentPaused = current.paused
+        var pauseSupported = true
         var lastContact = clock.now()
         var awayLeft: Long? = current.awayLeftMs ?: current.awayLimitMs
         listener.onUpdate(phaseOf(current), current, awayLeft)
-        pause(BEAT_MS)
+        pause(BEAT_MS, sentPaused)
 
         while (!isCancelled()) {
             try {
-                val j = api.get(current.id)
+                val want = wantPaused()
+                val j = if (pauseSupported && want != sentPaused) {
+                    try {
+                        api.setPaused(current.id, want).also { sentPaused = want }
+                    } catch (e: ServerException) {
+                        // "no such job" is a real loss; any other "not found" means the server has no pause.
+                        if (e.status == 404 && e.detail != NO_SUCH_JOB) {
+                            pauseSupported = false
+                            listener.onPauseUnsupported()
+                            api.get(current.id)
+                        } else {
+                            throw e
+                        }
+                    }
+                } else {
+                    api.get(current.id)
+                }
                 current = j
                 lastContact = clock.now()
                 awayLeft = j.awayLeftMs
                 if (j.isFinished) return LiveResult(j, LiveResult.How.ENDED_BY_SERVER, null, null)
                 listener.onUpdate(phaseOf(j), j, awayLeft)
-                pause(BEAT_MS)
+                pause(BEAT_MS, if (pauseSupported) sentPaused else null)
             } catch (e: ServerException) {
                 if (e.status == 404) return LiveResult(current, LiveResult.How.LOST, null, null)
                 if (e.status == 401 || e.status == 403) {
@@ -162,10 +198,10 @@ class ServerWorker(
     private fun remaining(awayLeftAtContact: Long?, lastContact: Long): Long? =
         awayLeftAtContact?.let { (it - (clock.now() - lastContact)).coerceAtLeast(0L) }
 
-    /** Waits, but wakes up quickly when the viewer presses stop. */
-    private fun pause(ms: Long) {
+    /** Waits, but wakes up quickly when the viewer presses stop (or Pause / Resume). */
+    private fun pause(ms: Long, sentPaused: Boolean? = null) {
         var left = ms
-        while (left > 0 && !isCancelled()) {
+        while (left > 0 && !isCancelled() && (sentPaused == null || wantPaused() == sentPaused)) {
             val slice = minOf(SLICE_MS, left)
             try {
                 clock.sleep(slice)
@@ -189,5 +225,9 @@ class ServerWorker(
         /** The server's recording starts a few seconds before and after the press; keep a little extra when cutting. */
         const val SLACK_MS = 20_000L
         private const val SLICE_MS = 250L
+        private const val NO_SUCH_JOB = "no such job"
+        const val TIMER_UNSUPPORTED_TEXT =
+            "The recorder server is an older version and does not know the timer yet. " +
+                "Update the server, or record without a timer"
     }
 }

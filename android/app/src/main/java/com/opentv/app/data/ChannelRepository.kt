@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Reads the channel JSON that `scripts/build-data.mjs` produces (bundled under assets/data):
- *   countries.json, categories.json, search.json, {CC}.json, g/{genre}.json
+ *   countries.json, categories.json, {CC}.json, g/{genre}.json
  * All parsing happens on Dispatchers.IO and results are cached in memory.
  */
 class ChannelRepository(private val context: Context) {
@@ -20,7 +20,7 @@ class ChannelRepository(private val context: Context) {
 
     @Volatile private var countryList: List<Country>? = null
     @Volatile private var genreList: List<Genre>? = null
-    @Volatile private var searchIndex: List<ChannelRef>? = null
+    @Volatile private var catalogCache: List<CatalogEntry>? = null
 
     /** False when the APK was built without running build-data.mjs. */
     fun hasData(): Boolean = try {
@@ -77,24 +77,22 @@ class ChannelRepository(private val context: Context) {
         }
     }.also { if (it.isNotEmpty()) byGenre[id] = it }
 
-    /** Case-insensitive substring search over every channel name. */
-    suspend fun search(query: String, limit: Int = 60): List<ChannelRef> {
-        val q = query.trim().lowercase()
-        if (q.length < 2) return emptyList()
-        val index = searchIndex ?: withContext<List<ChannelRef>>(Dispatchers.IO) {
-            val text = readAsset("search.json") ?: return@withContext emptyList()
-            val arr = JSONArray(text)
-            (0 until arr.length()).map { i ->
-                val e = arr.getJSONArray(i) // [name, countryCode, id]
-                ChannelRef(e.getString(1), e.getString(2), e.getString(0), "")
-            }
-        }.also { if (it.isNotEmpty()) searchIndex = it }
-        val hits = withContext(Dispatchers.Default) {
-            index.asSequence().filter { it.name.lowercase().contains(q) }.take(limit).toList()
+    /**
+     * What the app offers (see [ChannelPolicy]): every channel of the four countries, plus the sports channels of all
+     * other countries. Which of them work right now is decided later ([CatalogFilter.visible]).
+     */
+    suspend fun catalog(): List<CatalogEntry> = catalogCache ?: withContext<List<CatalogEntry>>(Dispatchers.IO) {
+        val out = ArrayList<CatalogEntry>()
+        val known = HashSet<String>()
+        for (cc in ChannelPolicy.COUNTRIES) {
+            for (c in channels(cc)) if (known.add(c.id)) out.add(CatalogEntry(c.toRef(), c.categories))
         }
-        // The search index has no logos (it would make the file much bigger): look them up now.
-        return withLogos(hits)
-    }
+        // the sports channels of the other countries come from the "sports" genre list (name and logo are in it)
+        for (r in genreChannels(ChannelPolicy.SPORTS)) {
+            if (r.cc !in ChannelPolicy.COUNTRIES && known.add(r.id)) out.add(CatalogEntry(r, listOf(ChannelPolicy.SPORTS)))
+        }
+        out
+    }.also { if (it.isNotEmpty()) catalogCache = it }
 
     /**
      * Returns [refs] with name and logo taken from the current channel data (matched by country + id).

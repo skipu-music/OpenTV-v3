@@ -72,9 +72,23 @@ class RecordingManager(context: Context) {
     )
 
     /** A channel being recorded right now, and what the screens show about it. */
-    class Live(val channelId: String, val channelName: String, val mode: RecordMode) {
+    class Live(val channelId: String, val channelName: String, val mode: RecordMode, val plan: RecordPlan = RecordPlan.NONE) {
         var bytes by mutableLongStateOf(0L); internal set
+
+        /** Length of the video that was kept (breaks and pauses are not in it). */
         var durationMs by mutableLongStateOf(0L); internal set
+
+        /** Where the recording is on its own clock: the kept video plus what was left out. The stop time counts on it. */
+        var timelineMs by mutableLongStateOf(0L); internal set
+
+        /** The viewer pressed Pause (it stays so until they press Resume). */
+        var paused by mutableStateOf(false); internal set
+
+        /** Nothing is being kept right now: paused, or inside one of the breaks. */
+        var skipping by mutableStateOf(false); internal set
+
+        /** False once it is known that this recording cannot be paused or have breaks (a channel kind, an older server). */
+        var pausable by mutableStateOf(true); internal set
 
         /** For a server recording: what is going on ("Phone offline: the server keeps recording ..."). */
         var serverStatus by mutableStateOf<String?>(null); internal set
@@ -84,6 +98,10 @@ class RecordingManager(context: Context) {
 
         /** Stop was pressed: what was recorded is being saved. */
         var stopping by mutableStateOf(false); internal set
+
+        /** The second line of the notification and the recording lists: server news, paused / break, time to stop. */
+        fun statusNote(): String? =
+            listOfNotNull(serverStatus, RecordPlanForm.liveNote(plan, paused, skipping, timelineMs)).joinToString(" · ").ifEmpty { null }
     }
 
     /** The recordings running right now (empty = nothing is being recorded), oldest first. */
@@ -123,11 +141,16 @@ class RecordingManager(context: Context) {
         /** A job that is still running on the server (the app was closed and opened again). */
         val adopt: ServerJob? = null,
         val startedAtMs: Long = System.currentTimeMillis(),
+        /** The viewer's timer: when to stop and which stretches to leave out. */
+        val plan: RecordPlan = RecordPlan.NONE,
     )
 
     /** One recording that runs: what the screens see ([live]) and what only the recorder needs. */
     private inner class Session(val request: Request, val live: Live) {
         @Volatile var stopRequested = false
+
+        /** The viewer wants the recording paused (the recorder, or the server, leaves out what comes by). */
+        @Volatile var pausedWanted = false
 
         @Volatile var fetcher: HttpFetcher? = null
 
@@ -190,10 +213,11 @@ class RecordingManager(context: Context) {
         playingHeight: Int,
         behindLiveMs: Long,
         mode: RecordMode = RecordMode.LOCAL,
+        plan: RecordPlan = RecordPlan.NONE,
     ): StartResult {
         if (mode == RecordMode.SERVER && !(serverConfigured && hasServerCode)) return StartResult.NOT_READY
         val result = canStart(channel.id)
-        val request = Request(mode, channel.id, channel.cc, channel.name, channel.logo, url, playingHeight, behindLiveMs)
+        val request = Request(mode, channel.id, channel.cc, channel.name, channel.logo, url, playingHeight, behindLiveMs, plan = plan)
         when (result) {
             StartResult.STARTED -> launch(request)
             StartResult.QUEUED -> pending = request
@@ -212,6 +236,14 @@ class RecordingManager(context: Context) {
     fun stop(channelId: String) {
         if (pending?.channelId == channelId) pending = null
         sessions.filter { it.request.channelId == channelId }.forEach { stopSession(it) }
+    }
+
+    /** Pauses or resumes the recording of [channelId]: while paused nothing is kept, and the stop time keeps counting. */
+    fun setPaused(channelId: String, paused: Boolean) {
+        sessions.filter { it.request.channelId == channelId && !it.live.stopping && it.live.pausable }.forEach {
+            it.pausedWanted = paused
+            it.live.paused = paused
+        }
     }
 
     private fun stopSession(s: Session) {
@@ -317,14 +349,18 @@ class RecordingManager(context: Context) {
 
     // ---- running a recording ------------------------------------------------------------------------------
     private fun launch(r: Request) {
-        val live = Live(r.channelId, r.channelName, r.mode)
+        val live = Live(r.channelId, r.channelName, r.mode, r.plan)
         if (r.mode == RecordMode.SERVER) {
             live.serverStatus = "Starting the server (a sleeping server needs about a minute)"
             live.serverPhase = ServerPhase.STARTING
         }
         val s = Session(r, live)
         s.liveJobId = r.adopt?.id
-        s.awake.acquire(MAX_RECORDING_MS + 10 * 60_000L)
+        r.adopt?.let {
+            s.pausedWanted = it.paused
+            live.paused = it.paused
+        }
+        s.awake.acquire(r.plan.ceilingMs(MAX_RECORDING_MS) + 10 * 60_000L)
         replaceSessions(sessions + s)
         ensureService()
         scope.launch {
@@ -355,12 +391,20 @@ class RecordingManager(context: Context) {
         var lastBytes = 0L
         var lastDuration = 0L
         var lastSaved = SystemClock.elapsedRealtime()
-        val recorder = StreamRecorder(http, RealClock, { store.freeBytes() }, { s.stopRequested })
+        val recorder = StreamRecorder(
+            http,
+            RealClock,
+            freeSpace = { store.freeBytes() },
+            isPaused = { s.pausedWanted },
+            timeline = TimelineListener { t, skipping, canSkip -> main.post { applyTimeline(s, t, skipping, canSkip) } },
+            isCancelled = { s.stopRequested },
+        )
         val options = RecordOptions(
             quality = quality,
             playingHeight = r.playingHeight,
             behindLiveMs = r.behindLiveMs,
-            maxDurationMs = MAX_RECORDING_MS,
+            maxDurationMs = r.plan.ceilingMs(MAX_RECORDING_MS),
+            plan = r.plan,
         )
         val outcome = try {
             recorder.record(
@@ -423,6 +467,26 @@ class RecordingManager(context: Context) {
         return saved to outcome
     }
 
+    /** Main thread: the recorder tells where the recording is on its clock, and whether this part is being left out. */
+    private fun applyTimeline(s: Session, timelineMs: Long, skipping: Boolean, canSkip: Boolean) {
+        val live = s.live
+        live.timelineMs = timelineMs
+        live.skipping = skipping
+        if (!canSkip && live.pausable) {
+            // Only tell the viewer when they asked for something that cannot be done; otherwise just hide the Pause button.
+            val asked = s.pausedWanted || s.request.plan.breaks.isNotEmpty()
+            live.pausable = false
+            live.paused = false
+            s.pausedWanted = false
+            if (asked) {
+                addNotice(
+                    if (s.request.plan.breaks.isEmpty()) "This channel cannot be paused while recording"
+                    else "This channel cannot have parts cut out, so it is recorded without breaks",
+                )
+            }
+        }
+    }
+
     /** Back on the main thread. */
     private fun finished(s: Session, saved: Boolean, outcome: RecordOutcome) {
         val name = s.request.channelName
@@ -468,6 +532,15 @@ class RecordingManager(context: Context) {
             { hasInternet() },
             { s.stopRequested },
             object : ServerListener {
+                override fun onPauseUnsupported() {
+                    main.post {
+                        s.live.pausable = false
+                        s.live.paused = false
+                        s.pausedWanted = false
+                        addNotice("Pause needs a newer version of the recorder server. It keeps recording")
+                    }
+                }
+
                 override fun onCreated(job: ServerJob) {
                     s.liveJobId = job.id
                     changePending { it + PendingJob(job.id, r.channelId, r.countryCode, r.channelName, r.logo, r.startedAtMs) }
@@ -481,10 +554,13 @@ class RecordingManager(context: Context) {
                         if (job != null) {
                             s.live.bytes = job.bytes
                             s.live.durationMs = job.durationMs
+                            s.live.timelineMs = job.elapsedMs
+                            s.live.skipping = job.paused || job.onBreak
                         }
                     }
                 }
             },
+            { s.pausedWanted },
         )
         val name = when (quality) {
             RecordQuality.SAME_AS_PLAYING -> "SAME"
@@ -492,7 +568,7 @@ class RecordingManager(context: Context) {
             RecordQuality.DATA_SAVER -> "SAVER"
         }
         return try {
-            worker.run(ServerRequest(r.url, name, r.playingHeight, r.channelName, r.channelId), r.startedAtMs, r.adopt)
+            worker.run(ServerRequest(r.url, name, r.playingHeight, r.channelName, r.channelId, r.plan), r.startedAtMs, r.adopt)
         } catch (e: Exception) {
             LiveResult(null, LiveResult.How.FAILED, e.message ?: "The recording on the server failed", null)
         }
@@ -522,6 +598,11 @@ class RecordingManager(context: Context) {
             LiveResult.How.FAILED -> {
                 message = result.message ?: "Could not record on the server"
                 if (message == ServerMessages.UNAUTHORIZED) forgetServerCode()
+            }
+            LiveResult.How.TIMER_UNSUPPORTED -> {
+                // The job was stopped and removed on the server: it is not something to download later.
+                if (sj != null) changePending { list -> list.filter { it.id != sj.id } }
+                message = result.message ?: ServerWorker.TIMER_UNSUPPORTED_TEXT
             }
             LiveResult.How.LOST -> {
                 if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = LOST_TEXT) else it } }
@@ -638,6 +719,8 @@ class RecordingManager(context: Context) {
                     Request(
                         RecordMode.SERVER, p.channelId, p.countryCode, p.name, p.logo, "", 0, 0L,
                         adopt = sj, startedAtMs = p.startedAtMs,
+                        // the stop time is kept by the server; the breaks are not told back, so only the countdown can be shown
+                        plan = RecordPlan(stopAfterMs = sj.stopAfterMs ?: 0L),
                     ),
                 )
             }

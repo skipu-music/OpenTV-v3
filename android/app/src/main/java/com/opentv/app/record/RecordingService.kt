@@ -114,7 +114,7 @@ object RecordingNotifications {
             }
         } else {
             val lines = lives.map {
-                RecordingSummary.Line(it.channelName, it.mode == RecordMode.SERVER, it.durationMs, it.bytes, it.serverStatus)
+                RecordingSummary.Line(it.channelName, it.mode == RecordMode.SERVER, it.durationMs, it.bytes, it.statusNote())
             }
             title = RecordingSummary.title(lines)
             text = RecordingSummary.text(lines) { ms, b -> RecordingFormat.duration(ms) + " · " + DataUsage.format(b) }

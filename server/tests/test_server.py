@@ -54,6 +54,20 @@ def duration_of(path: str) -> float:
     return float(ffprobe(path).get("format", {}).get("duration", 0))
 
 
+def max_video_gap(path: str) -> float:
+    """Largest jump between two neighbouring video timestamps (a stretch that was left out shows up as a gap)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                          "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60).stdout
+    pts = []
+    for token in out.split():
+        try:
+            pts.append(float(token.strip(",")))
+        except ValueError:
+            pass
+    pts.sort()
+    return max((b - a for a, b in zip(pts, pts[1:])), default=0.0)
+
+
 def video_height(path: str) -> int:
     for st in ffprobe(path).get("streams", []):
         if st.get("codec_type") == "video":
@@ -583,7 +597,8 @@ class RecorderTests(JobTestCase):
         self.assertEqual(job["state"], "starting")
         self.assertEqual((job["name"], job["channelId"], job["extension"], job["awayLimitMs"]), ("Chan: One/é \"x\"", "ch-42", "ts", 6000))
         self.assertEqual(set(job), {"id", "state", "reason", "detail", "name", "channelId", "createdAtMs", "startedAtMs", "endedAtMs",
-                                    "durationMs", "bytes", "awayLimitMs", "awayLeftMs", "extension"})
+                                    "durationMs", "bytes", "awayLimitMs", "awayLeftMs", "extension",
+                                    "stopAfterMs", "elapsedMs", "paused", "onBreak"})
         self.assertNotIn(str(ORIGIN.port), json.dumps(job))
         jid = job["id"]
         first = self.recording(jid)
@@ -956,6 +971,225 @@ class LimitTests(JobTestCase):
         self.assertTrue(job.done_event.wait(15), "job did not stop")
         self.assertEqual((job.state, job.reason), ("done", "DISK_FULL"))
         self.assertGreater(job.bytes, 0)
+
+
+# --------------------------------------------------------------------------
+# The viewer's timer: stop time, breaks, pause / resume
+# --------------------------------------------------------------------------
+def ts_packet(pcr_ticks=None, pid=0x100, payload_byte=0xAB) -> bytes:
+    """One 188-byte MPEG-TS packet, with a PCR (27 MHz ticks) in its adaptation field when given."""
+    if pcr_ticks is None:
+        return bytes([0x47, pid >> 8, pid & 0xFF, 0x10]) + bytes([payload_byte]) * 184
+    base, ext = divmod(pcr_ticks, 300)
+    pcr = bytes([(base >> 25) & 0xFF, (base >> 17) & 0xFF, (base >> 9) & 0xFF, (base >> 1) & 0xFF,
+                 ((base & 1) << 7) | 0x7E | (ext >> 8), ext & 0xFF])
+    adaptation = bytes([7, 0x10]) + pcr                       # length 7: flags + 6 bytes of PCR
+    body = adaptation + bytes([0xFF]) * (184 - len(adaptation))
+    return bytes([0x47, pid >> 8, pid & 0xFF, 0x30]) + body
+
+
+class PcrClockTests(unittest.TestCase):
+    def test_reads_a_pcr(self):
+        self.assertIsNone(srv.pcr_of_chunk(ts_packet() * 3, 0))
+        for ticks in (0, 1, 299, 300, 27_000_000, 123_456_789_012):
+            self.assertEqual(srv.pcr_of_chunk(ts_packet(ticks), 0), ticks)
+
+    def test_takes_the_last_pcr_of_a_chunk_and_respects_the_start_offset(self):
+        chunk = ts_packet(27_000_000) + ts_packet() + ts_packet(54_000_000) + ts_packet()
+        self.assertEqual(srv.pcr_of_chunk(chunk, 0), 54_000_000)
+        shifted = b"\x01\x02\x03" + chunk                          # the chunk starts 3 bytes into a packet
+        self.assertEqual(srv.pcr_of_chunk(shifted, 3), 54_000_000)
+        self.assertIsNone(srv.pcr_of_chunk(b"", 0))
+        self.assertIsNone(srv.pcr_of_chunk(b"\x47" * 20, 0))
+
+    def test_clock_counts_milliseconds_from_the_first_pcr(self):
+        clock = srv.PcrClock()
+        self.assertEqual(clock.feed(ts_packet(), 0), 0)                         # no PCR yet
+        self.assertEqual(clock.feed(ts_packet(90_000_000), 188), 0)             # the first PCR is time zero
+        self.assertEqual(clock.feed(ts_packet(90_000_000 + 27_000_000 * 5), 376), 5_000)
+        self.assertEqual(clock.feed(ts_packet(), 564), 5_000)                   # a chunk without PCR: unchanged
+
+    def test_clock_never_goes_backwards_and_survives_a_wrap_or_a_jump(self):
+        clock = srv.PcrClock()
+        clock.feed(ts_packet(27_000_000 * 100), 0)
+        self.assertEqual(clock.feed(ts_packet(27_000_000 * 102), 188), 2_000)
+        self.assertEqual(clock.feed(ts_packet(27_000_000 * 90), 376), 2_000)    # jumped back: ignored
+        self.assertEqual(clock.feed(ts_packet(27_000_000 * 91), 564), 3_000)    # and counting carries on from there
+        self.assertEqual(clock.feed(ts_packet(27_000_000 * 91 + 27_000_000 * 3600), 752), 3_000)   # a huge jump: ignored
+        wrap = srv.PCR_WRAP
+        clock = srv.PcrClock()
+        clock.feed(ts_packet(wrap - 27_000_000), 0)                             # 1 s before the counter wraps
+        self.assertEqual(clock.feed(ts_packet(27_000_000), 188), 2_000)         # 1 s after it
+
+
+class RecordPlanUnitTests(unittest.TestCase):
+    def test_a_plain_plan_does_nothing(self):
+        plan = srv.RecordPlan()
+        self.assertTrue(plan.is_plain)
+        self.assertFalse(plan.stop_due(10 ** 12))
+        self.assertFalse(plan.in_break(5))
+
+    def test_stop_time_and_breaks(self):
+        plan = srv.RecordPlan(60_000, [(10_000, 5_000)])
+        self.assertFalse(plan.is_plain)
+        self.assertFalse(plan.stop_due(59_999))
+        self.assertTrue(plan.stop_due(60_000))
+        self.assertFalse(plan.in_break(9_999))
+        self.assertTrue(plan.in_break(10_000))
+        self.assertTrue(plan.in_break(14_999))
+        self.assertFalse(plan.in_break(15_000))                                  # the end is not part of the break
+
+    def test_breaks_are_sorted_joined_and_cleaned(self):
+        plan = srv.RecordPlan(0, [(30_000, 5_000), (10_000, 5_000), (12_000, 10_000), (50_000, 0), (70_000, -3000), (-5000, 8000)])
+        self.assertEqual(plan.breaks, [(0, 3_000), (10_000, 22_000), (30_000, 35_000)])
+        self.assertEqual(srv.RecordPlan(0, [(10_000, 5_000), (15_000, 5_000)]).breaks, [(10_000, 20_000)])   # touching
+
+    def test_breaks_are_cut_to_the_stop_time_and_limited_in_number(self):
+        self.assertEqual(srv.RecordPlan(60_000, [(50_000, 30_000), (70_000, 5_000)]).breaks, [(50_000, 60_000)])
+        many = [(i * 10_000, 5_000) for i in range(100)]
+        self.assertEqual(len(srv.RecordPlan(0, many).breaks), srv.MAX_BREAKS)
+
+    def test_parse_accepts_good_bodies(self):
+        self.assertTrue(srv.RecordPlan.parse({}).is_plain)
+        self.assertTrue(srv.RecordPlan.parse({"stopAfterMs": None, "breaks": None}).is_plain)
+        plan = srv.RecordPlan.parse({"stopAfterMs": 90_000, "breaks": [{"startMs": 1000, "lengthMs": 500}]})
+        self.assertEqual((plan.stop_after_ms, plan.breaks), (90_000, [(1000, 1500)]))
+        self.assertEqual(srv.RecordPlan.parse({"stopAfterMs": srv.MAX_PLAN_MS}).stop_after_ms, srv.MAX_PLAN_MS)
+
+    def test_parse_rejects_nonsense(self):
+        bad = [{"stopAfterMs": -1}, {"stopAfterMs": True}, {"stopAfterMs": "5"}, {"stopAfterMs": 1.5},
+               {"stopAfterMs": srv.MAX_PLAN_MS + 1}, {"breaks": "x"}, {"breaks": [1]}, {"breaks": [{"startMs": 1}]},
+               {"breaks": [{"startMs": -1, "lengthMs": 5}]}, {"breaks": [{"startMs": 1, "lengthMs": -5}]},
+               {"breaks": [{"startMs": "1", "lengthMs": 5}]}, {"breaks": [{"startMs": True, "lengthMs": 5}]},
+               {"breaks": [{"startMs": 0, "lengthMs": 1}] * (srv.MAX_BREAKS + 1)}]
+        for body in bad:
+            with self.assertRaises(srv.ApiError, msg=str(body)) as ctx:
+                srv.RecordPlan.parse(body)
+            self.assertEqual(ctx.exception.status, 400)
+
+    def test_skipping_follows_pause_and_breaks(self):
+        job = srv.Job("j" * 20, "n", "c", 1000, "/nonexistent", plan=srv.RecordPlan(0, [(1_000, 2_000)]))
+        self.assertFalse(job.skipping(500))
+        self.assertTrue(job.skipping(1_500))                    # inside the break (1 s .. 3 s)
+        self.assertFalse(job.skipping(3_500))
+        job.paused = True
+        self.assertTrue(job.skipping(3_500))                    # paused wins
+        job.timeline_ms = 1_500
+        job.paused = False
+        self.assertTrue(job.skipping())                         # no argument: the job's own position
+
+    def test_the_server_limit_gives_way_to_a_longer_stop_time(self):
+        cfg = srv.Config({"ACCESS_CODE": "x" * 16})
+        plain = srv.Job("j" * 20, "n", "c", 1000, "/x")
+        self.assertEqual(plain.limit_ms(cfg), 21_600_000)
+        long_plan = srv.Job("j" * 20, "n", "c", 1000, "/x", plan=srv.RecordPlan(10 * 3_600_000))
+        self.assertEqual(long_plan.limit_ms(cfg), 10 * 3_600_000 + 60_000)
+        short_plan = srv.Job("j" * 20, "n", "c", 1000, "/x", plan=srv.RecordPlan(3_600_000))
+        self.assertEqual(short_plan.limit_ms(cfg), 21_600_000)
+
+
+class TimerTests(JobTestCase):
+    def test_a_bad_plan_is_a_bad_request(self):
+        for fields in ({"stopAfterMs": -5}, {"stopAfterMs": "soon"}, {"breaks": [{"startMs": 1}]}, {"breaks": 7}):
+            status, payload = self.S().json("POST", "/jobs", dict(
+                {"url": ORIGIN.url("/live.ts"), "name": "x", "channelId": "c"}, **fields))
+            self.assertEqual((status, payload["error"]), (400, "bad_request"), fields)
+
+    def test_the_job_reports_its_timer(self):
+        job = self.create("/live.ts", stopAfterMs=600_000, breaks=[{"startMs": 120_000, "lengthMs": 60_000}])
+        self.assertEqual((job["stopAfterMs"], job["paused"], job["onBreak"]), (600_000, False, False))
+        plain = self.create("/vod.ts", name="plain")
+        self.assertEqual((plain["stopAfterMs"], plain["elapsedMs"]), (0, 0))
+
+    def test_the_stop_time_ends_the_recording(self):
+        job = self.create("/live.ts", stopAfterMs=7_000)
+        done = self.wait(job["id"], lambda j: j["state"] in ("done", "failed"), 50, what="the stop time")
+        self.assertEqual((done["state"], done["reason"]), ("done", "TIMER"), done)
+        self.assertEqual(done["detail"], "Stopped at the time you set")
+        self.assertAlmostEqual(done["durationMs"], 7_000, delta=2_500)
+        path = self.tmp("t.ts")
+        self.save_file(job["id"], path)
+        self.assertAlmostEqual(duration_of(path), 7, delta=3)
+        self.assertEqual(os.path.getsize(path) % srv.TS_PACKET, 0)
+
+    def test_a_break_is_left_out_of_the_file(self):
+        job = self.create("/live.ts", stopAfterMs=14_000, breaks=[{"startMs": 4_000, "lengthMs": 5_000}])
+        seen_break = False
+        deadline = time.time() + 60
+        while True:
+            j = self.get(job["id"])
+            seen_break = seen_break or j["onBreak"]
+            if j["state"] in ("done", "failed"):
+                break
+            self.assertLess(time.time(), deadline, "the stop time")
+            time.sleep(0.4)
+        self.assertEqual((j["state"], j["reason"]), ("done", "TIMER"), j)
+        self.assertTrue(seen_break, "the job said it was on a break")
+        self.assertAlmostEqual(j["durationMs"], 9_000, delta=2_500)            # 14 s minus the 5 s break
+        path = self.tmp("b.ts")
+        self.save_file(job["id"], path)
+        self.assertEqual(os.path.getsize(path) % srv.TS_PACKET, 0, "resumed at a whole packet")
+        self.assertGreaterEqual(max_video_gap(path), 3.5, "the break shows as a gap in the timestamps")
+        self.assertGreater(duration_of(path), 5)                                 # and the file still plays
+
+    def test_a_break_at_the_start_does_not_fail_the_job(self):
+        job = self.create("/live.ts", stopAfterMs=9_000, breaks=[{"startMs": 0, "lengthMs": 6_000}])
+        early = self.wait(job["id"], lambda j: j["state"] == "recording", 40, what="the first data")
+        self.assertEqual(early["bytes"], 0)
+        self.assertTrue(early["onBreak"])
+        done = self.wait(job["id"], lambda j: j["state"] in ("done", "failed"), 50, what="the stop time")
+        self.assertEqual((done["state"], done["reason"]), ("done", "TIMER"), done)
+        self.assertGreater(done["bytes"], 0)
+        self.assertAlmostEqual(done["durationMs"], 3_000, delta=2_500)
+
+    def test_a_plan_that_keeps_nothing_says_so(self):
+        job = self.create("/live.ts", stopAfterMs=5_000, breaks=[{"startMs": 0, "lengthMs": 5_000}])
+        done = self.wait(job["id"], lambda j: j["state"] in ("done", "failed"), 50, what="the stop time")
+        self.assertEqual((done["state"], done["reason"]), ("failed", "NO_DATA"), done)
+        self.assertIn("Nothing was recorded", done["detail"])
+        self.assertEqual(self.download(job["id"])[0], 404)
+
+    def test_pause_and_resume(self):
+        s = self.S()
+        started = time.time()
+        job = self.create("/live.ts", name="pausable")
+        jid = job["id"]
+        self.recording(jid, 60_000)
+        self.wait(jid, lambda j: j["durationMs"] >= 2_000, 20, what="2 s of video")
+        status, paused = s.json("POST", f"/jobs/{jid}/pause")
+        self.assertEqual((status, paused["paused"], paused["state"]), (200, True, "recording"))
+        self.assertEqual(s.json("POST", f"/jobs/{jid}/pause")[1]["paused"], True)               # idempotent
+        time.sleep(1.0)                                                                          # what was in flight lands
+        frozen = self.get(jid)
+        self.assertTrue(frozen["paused"])
+        for _ in range(8):                                                                       # 4 s, polling = heartbeat
+            time.sleep(0.5)
+            self.get(jid)
+        later = self.get(jid)
+        self.assertLessEqual(later["bytes"] - frozen["bytes"], 2 * srv.CHUNK, "nothing is written while paused")
+        self.assertAlmostEqual(later["durationMs"], frozen["durationMs"], delta=1_500)
+        status, resumed = s.json("POST", f"/jobs/{jid}/resume")
+        self.assertEqual((status, resumed["paused"]), (200, False))
+        grown = self.wait(jid, lambda j: j["bytes"] > later["bytes"] + 40_000, 20, what="recording again")
+        self.assertFalse(grown["paused"])
+        done = s.json("POST", f"/jobs/{jid}/stop", {})[1]
+        self.assertEqual((done["state"], done["reason"], done["paused"]), ("done", "USER", False))
+        wall_ms = (time.time() - started) * 1000
+        self.assertGreater(wall_ms - done["durationMs"], 3_000, "the paused time is not in the recording's length")
+        path = self.tmp("p.ts")
+        self.save_file(jid, path)
+        self.assertEqual(os.path.getsize(path) % srv.TS_PACKET, 0)
+        self.assertGreaterEqual(max_video_gap(path), 3.0)
+
+    def test_pause_routes_are_safe(self):
+        s = self.S()
+        self.assertEqual(s.json("POST", "/jobs/" + "a" * 22 + "/pause")[0], 404)
+        self.assertEqual(s.json("POST", "/jobs/" + "a" * 22 + "/resume")[0], 404)
+        job = self.create("/vod.ts", name="short")
+        self.assertEqual(s.json("GET", f"/jobs/{job['id']}/pause")[0], 405)
+        done = self.wait(job["id"], lambda j: j["state"] in ("done", "failed"), 40, what="end of stream")
+        status, after = s.json("POST", f"/jobs/{job['id']}/pause")                # a finished job is returned unchanged
+        self.assertEqual((status, after["state"], after["paused"]), (200, done["state"], False))
 
 
 class ZLogHygieneTests(unittest.TestCase):

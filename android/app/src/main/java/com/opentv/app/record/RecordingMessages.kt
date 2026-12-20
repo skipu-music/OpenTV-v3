@@ -16,6 +16,9 @@ object RecordingMessages {
             else detail ?: "Could not record — the phone is almost out of storage"
         StopReason.TIME_LIMIT ->
             "Recording stopped — the longest recording time was reached. It is saved"
+        StopReason.TIMER ->
+            if (saved) "Recording finished — the stop time you set was reached. It is saved"
+            else "Nothing was recorded — the stop time came before any video was kept"
         StopReason.UNSUPPORTED ->
             detail ?: "This channel cannot be recorded"
         StopReason.ERROR ->

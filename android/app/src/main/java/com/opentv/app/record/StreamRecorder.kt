@@ -35,6 +35,9 @@ enum class StopReason {
 
     /** A recording made by the server ended because the phone stayed offline for too long. */
     PHONE_AWAY,
+
+    /** The viewer's own stop time (the custom timer) was reached. */
+    TIMER,
 }
 
 class RecordOptions(
@@ -51,6 +54,8 @@ class RecordOptions(
     val stallLimitMs: Long = 90_000L,
     /** If nothing could be recorded for this long after starting, give up. */
     val startTimeoutMs: Long = 25_000L,
+    /** The viewer's custom timer: when to stop and which stretches to leave out. */
+    val plan: RecordPlan = RecordPlan.NONE,
 )
 
 class RecordOutcome(
@@ -69,6 +74,16 @@ fun interface RecordingSink {
 
 fun interface RecordListener {
     fun onProgress(bytes: Long, durationMs: Long)
+}
+
+/**
+ * Where the recording is on its own clock ([timelineMs], from its start, breaks and pauses included), and whether
+ * the part being passed now is left out ([skipping]: a break or a pause). [canSkip] is false for a stream that cannot
+ * have gaps cut into it (a plain .mp4, say): such a recording simply carries on and ignores breaks and pauses.
+ * Called on the recording's thread.
+ */
+fun interface TimelineListener {
+    fun onTimeline(timelineMs: Long, skipping: Boolean, canSkip: Boolean)
 }
 
 interface Clock {
@@ -91,11 +106,16 @@ object RealClock : Clock {
  *
  * [record] blocks until the recording is over; run it on a background thread. [isCancelled] is polled all the
  * time, and the caller should also call [Fetcher.abort] so a running download stops at once.
+ *
+ * The viewer's timer ([RecordOptions.plan]) and the Pause button ([isPaused]) leave stretches out: the stream is
+ * followed all the time, but the pieces that fall in a break or a pause are not downloaded and not written.
  */
 class StreamRecorder(
     private val fetcher: Fetcher,
     private val clock: Clock = RealClock,
     private val freeSpace: () -> Long = { Long.MAX_VALUE },
+    private val isPaused: () -> Boolean = { false },
+    private val timeline: TimelineListener = TimelineListener { _, _, _ -> },
     private val isCancelled: () -> Boolean = { false },
 ) {
     /** Thrown inside to end the recording with a reason; never escapes [record]. */
@@ -105,7 +125,12 @@ class StreamRecorder(
         var out: OutputStream? = null
         var extension: String? = null
         var bytes = 0L
+
+        /** Length of the video that was kept. */
         var durationMs = 0L
+
+        /** Where the recording is on its own clock: the kept video plus what was left out. */
+        var timelineMs = 0L
 
         val isOpen: Boolean get() = out != null
 
@@ -239,6 +264,27 @@ class StreamRecorder(
             for (seg in media.segments.filter { it.sequence >= nextSeq }) {
                 checkCancel()
                 nextSeq = seg.sequence + 1 // a segment is tried once; one that cannot be loaded is skipped
+                val pieceMs = (seg.durationSec * 1000.0).toLong()
+                var action = s.options.plan.decide(s.timelineMs, pieceMs)
+                if (action == SegmentAction.KEEP && isPaused()) {
+                    if (media.ended) {
+                        // A finished programme does not move on by itself: hold still until the viewer carries on.
+                        while (isPaused()) {
+                            timeline.onTimeline(s.timelineMs, true, true)
+                            sleepSlices(SLICE_MS)
+                        }
+                        lastProgressAt = clock.now()
+                    } else {
+                        action = SegmentAction.SKIP
+                    }
+                }
+                if (action == SegmentAction.STOP) throw Stop(StopReason.TIMER, "Reached the stop time")
+                s.timelineMs += pieceMs
+                if (action == SegmentAction.SKIP) {
+                    lastProgressAt = clock.now() // the channel is alive; this part is just not wanted
+                    timeline.onTimeline(s.timelineMs, true, true)
+                    continue
+                }
                 val data = loadSegment(seg, keys, s) ?: continue
                 var init: ByteArray? = null
                 if (!s.isOpen) {
@@ -248,12 +294,14 @@ class StreamRecorder(
                     init?.let { s.write(it) }
                 }
                 s.write(data)
-                s.durationMs += (seg.durationSec * 1000.0).toLong()
+                s.durationMs += pieceMs
                 lastProgressAt = clock.now()
                 s.report()
+                timeline.onTimeline(s.timelineMs, false, true)
                 if (s.options.maxDurationMs > 0 && s.durationMs >= s.options.maxDurationMs) {
                     throw Stop(StopReason.TIME_LIMIT, "Reached the longest recording time")
                 }
+                if (s.options.plan.stopDue(s.timelineMs)) throw Stop(StopReason.TIMER, "Reached the stop time")
             }
             if (media.ended) return
 
@@ -364,13 +412,18 @@ class StreamRecorder(
     // ---- a direct video stream ---------------------------------------------------------------------
     private fun recordProgressive(first: FetchStream, head: ByteArray, headLen: Int, url: String, s: Session) {
         val ext = ContainerSniffer.sniff(head, headLen, first.finalUrl)
+        // Only formats that can simply be joined together can have a stretch left out in the middle.
+        val canSkip = ext in JOINABLE
         var current = first
         try {
             s.open(ext)
             val startedAt = clock.now()
+            var lastTick = startedAt
             var lastReport = startedAt
             var reconnects = 0
             s.write(head, headLen)
+            var position = headLen.toLong() // bytes of this connection that were read so far
+            var resync = false // a stretch was left out: carry on at the next whole packet
             val buf = ByteArray(CHUNK_BYTES)
             while (true) {
                 checkCancel()
@@ -388,19 +441,42 @@ class StreamRecorder(
                         checkCancel()
                         throw Stop(StopReason.NO_DATA, "The connection dropped")
                     }
+                    position = 0L // a new connection starts at a packet boundary
+                    resync = false
                     continue
                 }
                 if (n < 0) return // the stream ended
-                s.write(buf, n)
                 val now = clock.now()
-                s.durationMs = now - startedAt
-                if (now - lastReport >= 1_000L) {
-                    lastReport = now
-                    s.report()
+                val timelineMs = now - startedAt
+                val skipping = canSkip && (s.options.plan.inBreak(timelineMs) || isPaused())
+                if (!skipping) s.durationMs += now - lastTick
+                lastTick = now
+                s.timelineMs = timelineMs
+                if (skipping) {
+                    resync = true
+                    position += n
+                    timeline.onTimeline(timelineMs, true, true)
+                } else {
+                    var from = 0
+                    if (resync) {
+                        // Transport-stream packets are 188 bytes: begin again at the next whole one.
+                        if (ext == "ts") from = ((TS_PACKET - position % TS_PACKET) % TS_PACKET).toInt()
+                        if (from < n) resync = false
+                    }
+                    if (from < n) {
+                        if (from == 0) s.write(buf, n) else s.write(buf.copyOfRange(from, n))
+                    }
+                    position += n
+                    if (now - lastReport >= 1_000L) {
+                        lastReport = now
+                        s.report()
+                        timeline.onTimeline(timelineMs, false, canSkip)
+                    }
                 }
                 if (s.options.maxDurationMs > 0 && s.durationMs >= s.options.maxDurationMs) {
                     throw Stop(StopReason.TIME_LIMIT, "Reached the longest recording time")
                 }
+                if (s.options.plan.stopDue(timelineMs)) throw Stop(StopReason.TIMER, "Reached the stop time")
             }
         } finally {
             current.close()
@@ -466,6 +542,7 @@ class StreamRecorder(
         const val RETRY_WAIT_MS = 2_000L
         const val MAX_RECONNECTS = 3
         const val MAX_LOOKBACK_MS = 10 * 60_000L
+        const val TS_PACKET = 188L
 
         /** Players sit about this many segment lengths behind the end of a live playlist. */
         const val HOLD_BACK_SEGMENTS = 3L

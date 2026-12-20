@@ -5,18 +5,24 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.opentv.app.data.BrowseSource
+import com.opentv.app.data.CatalogEntry
+import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.data.ChannelRepository
 import com.opentv.app.data.Country
 import com.opentv.app.data.Genre
 import com.opentv.app.data.Library
 import com.opentv.app.data.Prefs
+import com.opentv.app.data.StreamHealth
+import com.opentv.app.data.StreamStatus
 import com.opentv.app.player.ClapAction
 import com.opentv.app.player.ClapController
 import com.opentv.app.player.FloatingHub
@@ -44,6 +50,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val library = Library(prefs, repo, viewModelScope)
     val playback = PlaybackManager(app, prefs, library, repo, viewModelScope)
     val updater = UpdateManager(app, prefs, viewModelScope)
+
+    /** Which channels do not work right now (a list downloaded from GitHub each time the app opens). */
+    val health = StreamHealth(app, viewModelScope)
     private val stats = StatsReporter(app, prefs)
 
     /** Recording lives in the application (see OpenTvApplication) so it carries on when the app is closed. */
@@ -197,8 +206,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val current: Screen get() = stack.last()
 
-    var countries by mutableStateOf<List<Country>>(emptyList()); private set
-    var genres by mutableStateOf<List<Genre>>(emptyList()); private set
+    // ---- what the app offers: four countries + the sports of the others, minus the channels that do not work ----
+    private var catalog by mutableStateOf<List<CatalogEntry>>(emptyList())
+    private var countryNames by mutableStateOf<Map<String, String>>(emptyMap())
+    private var genreNames by mutableStateOf<Map<String, String>>(emptyMap())
+
+    /** The channels to show: the offer without those on the dead list (a list that would hide nearly everything is ignored). */
+    val offer: List<CatalogEntry> by derivedStateOf {
+        val dead = health.dead
+        CatalogFilter.visible(catalog, if (StreamStatus.isPlausible(dead, catalog.size)) dead else emptySet())
+    }
+    private val offerIds: Set<String> by derivedStateOf { offer.mapTo(HashSet()) { it.ref.id } }
+
+    /** Bangladesh, India, USA and Pakistan with the number of channels that work. */
+    val countries: List<Country> by derivedStateOf { CatalogFilter.countries(offer, countryNames) }
+
+    /** The genres that have a working channel, biggest first. */
+    val genres: List<Genre> by derivedStateOf { CatalogFilter.genres(offer, genreNames) }
+
+    val otherSportsCount: Int by derivedStateOf { CatalogFilter.otherSportsCount(offer) }
+
+    /** [list] (favorites, recent ...) without the channels that are not offered or do not work. */
+    fun visible(list: List<ChannelRef>): List<ChannelRef> = if (!dataReady) list else CatalogFilter.keep(list, offerIds)
+
+    // The Browse grid's filters (the home screen sets them too).
+    var browseSource by mutableStateOf<BrowseSource>(BrowseSource.All)
+    var browseGenre by mutableStateOf<String?>(null)
+
+    /** Open the Browse tab showing [source] (and [genre], null = every genre). */
+    fun showBrowse(source: BrowseSource, genre: String? = null) {
+        browseSource = source
+        browseGenre = genre
+        selectTab(Tab.BROWSE)
+    }
+
     var dataReady by mutableStateOf(false); private set
     var dataLoading by mutableStateOf(true); private set
 
@@ -236,9 +277,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val present = withContext(Dispatchers.IO) { repo.hasData() }
             if (present) {
-                countries = repo.countries()
-                genres = repo.genres()
-                dataReady = countries.isNotEmpty()
+                countryNames = repo.countries().associate { it.code to it.name }
+                genreNames = repo.genres().associate { it.id to it.name }
+                catalog = repo.catalog()
+                dataReady = catalog.isNotEmpty()
             }
             dataLoading = false
             // Favorites saved earlier (e.g. from search results) may have no logo: fill them in.
@@ -285,6 +327,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         applyFloating(false)
         clap.release()
         updater.release()
+        health.release()
         playback.release()
     }
 }

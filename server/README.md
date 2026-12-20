@@ -87,15 +87,16 @@ entry when present).
 |---|---|
 | `GET /ping` | `200 ok` (no auth, no work, not logged) |
 | `GET /info` | `{"version":1,"jobs","running","maxRunning","freeBytes","awayLimitMs"}` |
-| `POST /jobs` `{"url","quality":"SAME\|BEST\|SAVER","height","name","channelId"}` | `201` job; `400 bad_request` / `forbidden_address`; `429 busy`; `507 disk_full` |
+| `POST /jobs` `{"url","quality":"SAME\|BEST\|SAVER","height","name","channelId","stopAfterMs"?,"breaks"?:[{"startMs","lengthMs"}]}` | `201` job; `400 bad_request` / `forbidden_address`; `429 busy`; `507 disk_full` |
 | `GET /jobs` | `{"jobs":[...]}` newest first (not a heartbeat) |
 | `GET /jobs/{id}` | job JSON; **this is the heartbeat**; `404 not_found` |
 | `POST /jobs/{id}/stop` `{"keepMs":int\|null}` | stops (SIGINT to ffmpeg, waits up to 30 s), optionally trims to the first `keepMs` ms; returns the job (`done`/`USER`); idempotent; counts as heartbeat |
+| `POST /jobs/{id}/pause`, `POST /jobs/{id}/resume` (body `{}`) | while paused nothing is written (the stop time keeps counting); idempotent; returns the job; counts as heartbeat; `404 not_found` |
 | `GET`/`HEAD /jobs/{id}/file` | `200`/`206` (single `Range`), `416`, `409 still_recording`, `404`; `video/mp2t`, 64 KB chunks |
 | `DELETE /jobs/{id}` | `204` (stops if running, removes files); `404` if unknown |
 
 Job states: `starting` (until the first bytes), `recording`, `done` (a file with bytes > 0 exists; `reason` says
-why it ended: `USER`, `PHONE_AWAY`, `ENDED`, `NO_DATA`, `DISK_FULL`, `TIME_LIMIT`, `ERROR`, `RESTART`) and
+why it ended: `USER`, `PHONE_AWAY`, `ENDED`, `NO_DATA`, `DISK_FULL`, `TIME_LIMIT`, `TIMER`, `ERROR`, `RESTART`) and
 `failed` (nothing was recorded; `reason` `ERROR`/`NO_DATA`, `detail` is a short sentence from ffmpeg's error
 output with every URL removed, e.g. "The channel refused the connection (HTTP 403); it may be blocked for the
 server's country").
@@ -108,6 +109,14 @@ Behaviour worth knowing:
 * Late stop: if the phone pressed Stop while offline and only gets through after the server already gave up
   (`done`/`PHONE_AWAY`), a `stop` with `keepMs` shorter than the recording trims the file once to that length and
   the job becomes `USER`. A `stop` without `keepMs` leaves a `PHONE_AWAY` job as it is.
+* Timer and breaks: `stopAfterMs` (0 / absent = none, at most 24 h) ends the recording that long after it began (`done`/`TIMER`);
+  `breaks` (at most 40, sorted and merged by the server, cut to the stop time) are stretches counted from the same start in which nothing is
+  written; a break counts towards the stop time. The clock is the stream's own PCR timestamps in ffmpeg's MPEG-TS output (not wall time, because ffmpeg
+  buffers a few seconds first). Decisions are made per chunk of data by its middle, and writing resumes at the next whole 188-byte TS packet, so a break is
+  exact to about a second; resuming in the middle of a picture group can give a few glitchy seconds, and the gap in the timestamps stays in the file. The job JSON
+  adds `stopAfterMs` (so a client can tell this server knows the timer), `elapsedMs` (timeline), `paused` and `onBreak`; `durationMs` is the kept video only.
+  A plan that keeps nothing (everything was a break or a pause) ends as `failed`/`NO_DATA`. A stop time longer than `MAX_JOB_SECONDS` replaces it for
+  that job. `keepMs` trimming on stop is applied only when nothing was left out.
 * If ffmpeg exits by itself without the stream having ended, it is relaunched after 3 s and appends to the same
   file (a recording with several runs is still one valid MPEG-TS). If it exits three times in a row before any
   byte arrived, the job fails with `ERROR` after about 10 s instead of waiting the full 45 s.

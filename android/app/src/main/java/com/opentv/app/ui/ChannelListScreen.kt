@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
 import com.opentv.app.NavTabs
 import com.opentv.app.Screen
+import com.opentv.app.data.BrowseSource
+import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
 
 /** One channel row wired to playback + favorites; [list] (named [title]) becomes the next/previous playlist. */
@@ -55,34 +56,33 @@ fun MainViewModel.channelRow(ref: ChannelRef, list: List<ChannelRef>, title: Str
 @Composable
 fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
     val title: String
-    val loaded: List<ChannelRef>? = when (screen) {
+    // Lists come from what the app offers and what works right now (vm.offer); favorites / recent are filtered the same way.
+    val loaded: List<ChannelRef> = when (screen) {
         is Screen.Country -> {
             title = vm.countries.firstOrNull { it.code == screen.code }?.name ?: screen.code
-            produceState<List<ChannelRef>?>(null, screen) {
-                value = vm.repo.channels(screen.code).map { it.toRef() }
-            }.value
+            remember(screen, vm.offer) { CatalogFilter.select(vm.offer, BrowseSource.ByCountry(screen.code), null, "") }
         }
         is Screen.Genre -> {
             title = vm.genres.firstOrNull { it.id == screen.id }?.name ?: screen.id
-            produceState<List<ChannelRef>?>(null, screen) { value = vm.repo.genreChannels(screen.id) }.value
+            remember(screen, vm.offer) { CatalogFilter.select(vm.offer, BrowseSource.All, screen.id, "") }
         }
-        Screen.Favorites -> { title = "Favorites"; vm.library.favorites.toList() }
-        Screen.Recent -> { title = "Recent"; vm.library.recents.toList() }
-        else -> { title = ""; emptyList<ChannelRef>() }
+        Screen.Favorites -> { title = "Favorites"; vm.visible(vm.library.favorites.toList()) }
+        Screen.Recent -> { title = "Recent"; vm.visible(vm.library.recents.toList()) }
+        else -> { title = ""; emptyList() }
     }
 
-    // Genre chips only make sense on a country page: need categories, which live on the full Channel.
-    val categoriesByChannel = if (screen is Screen.Country) {
-        produceState<Map<String, List<String>>>(emptyMap(), screen) {
-            value = vm.repo.channels(screen.code).associate { it.id to it.categories }
-        }.value
+    // Genre chips only make sense on a country page.
+    val categoriesByChannel: Map<String, List<String>> = if (screen is Screen.Country) {
+        remember(screen, vm.offer) {
+            vm.offer.filter { it.ref.cc == screen.code }.associate { it.ref.id to it.categories }
+        }
     } else emptyMap()
     val categories = categoriesByChannel.values.flatten().distinct().sorted()
 
     var filter by remember(screen) { mutableStateOf("") }
     var category by remember(screen) { mutableStateOf<String?>(null) }
 
-    val shown = loaded?.filter { ref ->
+    val shown = loaded.filter { ref ->
         (filter.isBlank() || ref.name.contains(filter.trim(), ignoreCase = true)) &&
             (category == null || categoriesByChannel[ref.id]?.contains(category) == true)
     }
@@ -127,7 +127,6 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
             }
         }
         when {
-            shown == null -> Text("Loading…", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             shown.isEmpty() -> Text(
                 if (screen == Screen.Favorites) "Tap the star next to a channel to save it here." else "No channels.",
                 Modifier.padding(24.dp),

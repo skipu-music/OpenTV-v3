@@ -245,6 +245,7 @@ object RecordingFormat {
         rec.reason == StopReason.PHONE_AWAY.name -> "The phone was offline for more than 30 minutes"
         rec.reason == StopReason.STORAGE_FULL.name -> "Stopped: storage almost full"
         rec.reason == StopReason.TIME_LIMIT.name -> "Stopped: longest recording time"
+        rec.reason == StopReason.TIMER.name -> "Stopped at the time you set"
         rec.reason == StopReason.ERROR.name -> "Stopped because of an error"
         else -> null
     }

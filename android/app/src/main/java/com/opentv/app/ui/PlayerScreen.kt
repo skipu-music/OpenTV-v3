@@ -132,6 +132,8 @@ import com.opentv.app.player.PlaybackManager
 import com.opentv.app.player.TimeShift
 import com.opentv.app.player.VideoLayout
 import com.opentv.app.record.RecordMode
+import com.opentv.app.record.RecordPlan
+import com.opentv.app.record.RecordPlanForm
 import com.opentv.app.record.RecordQuality
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingManager
@@ -168,7 +170,7 @@ private class PlayerUi {
     var brightnessTouched by mutableStateOf(false)
 
     /** Starts the recording the viewer chose in the Record panel (set by the video, which owns the permission prompt). */
-    var recordHandler: (RecordMode) -> Unit = {}
+    var recordHandler: (RecordMode, RecordPlan) -> Unit = { _, _ -> }
 
     fun poke() {
         controlsVisible = true
@@ -335,7 +337,7 @@ private fun FullscreenLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit
                 muted = GlassColors.muted,
                 accent = GlassColors.accent,
                 error = Color(0xFFFFB4AB),
-                onChoose = { mode -> ui.recordHandler(mode) },
+                onChoose = { mode, plan -> ui.recordHandler(mode, plan) },
             )
         }
 
@@ -463,22 +465,25 @@ private fun VideoStage(
         pendingRecord = null
     }
 
-    fun beginRecording(mode: RecordMode) {
+    fun beginRecording(mode: RecordMode, plan: RecordPlan) {
         ui.panel = Panel.None
         val ch = pm.channel ?: return
         val url = pm.currentStreamUrl ?: return
         val height = pm.videoHeight
         val behind = pm.behindLiveMs
         val begin = {
-            val result = recorder.start(ch, url, height, behind, mode)
+            val result = recorder.start(ch, url, height, behind, mode, plan)
             ui.hud = when (result) {
                 StartResult.FULL -> Hud("Two recordings are already running", "Stop one first, then start this one", holdMs = 3200L)
                 StartResult.ALREADY -> Hud("This channel is already being recorded", holdMs = 2600L)
                 StartResult.NOT_READY -> Hud("Server recording is not ready", "Choose \"On the server\" again and enter the access code", holdMs = 3200L)
-                else -> if (mode == RecordMode.SERVER) {
-                    Hud("Recording on the server", "It keeps going even if your phone goes offline", holdMs = 2600L)
-                } else {
-                    Hud("Recording started", "Saved in the Movies/OpenTV folder of your phone", holdMs = 2600L)
+                else -> {
+                    val timer = RecordPlanForm.describe(plan)
+                    if (mode == RecordMode.SERVER) {
+                        Hud("Recording on the server", timer ?: "It keeps going even if your phone goes offline", holdMs = 2600L)
+                    } else {
+                        Hud("Recording started", timer ?: "Saved in the Movies/OpenTV folder of your phone", holdMs = 2600L)
+                    }
                 }
             }
             ui.poke()
@@ -510,7 +515,7 @@ private fun VideoStage(
         ui.panel = if (ui.panel == Panel.Record) Panel.None else Panel.Record
         ui.poke()
     }
-    SideEffect { ui.recordHandler = { mode -> beginRecording(mode) } }
+    SideEffect { ui.recordHandler = { mode, plan -> beginRecording(mode, plan) } }
 
     Box(modifier.background(Color.Black).clipToBounds()) {
         // The picture follows the finger while it is dragged sideways (a channel swipe), fading and shrinking a little.
@@ -776,13 +781,17 @@ private fun RecPill(recorder: RecordingManager, watchedChannelId: String?, modif
     val lives = recorder.lives
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (live in lives) {
-            RecPillRow(live, showName = live.channelId != watchedChannelId || lives.size > 1)
+            RecPillRow(
+                live,
+                showName = live.channelId != watchedChannelId || lives.size > 1,
+                onTogglePause = { recorder.setPaused(live.channelId, !live.paused) },
+            )
         }
     }
 }
 
 @Composable
-private fun RecPillRow(live: RecordingManager.Live, showName: Boolean) {
+private fun RecPillRow(live: RecordingManager.Live, showName: Boolean, onTogglePause: () -> Unit) {
     val blink = rememberInfiniteTransition(label = "rec")
     val dotAlpha by blink.animateFloat(
         initialValue = 1f,
@@ -797,7 +806,9 @@ private fun RecPillRow(live: RecordingManager.Live, showName: Boolean) {
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(8.dp).background(RecordRed.copy(alpha = dotAlpha), CircleShape))
+        // The dot blinks while recording; it stops (amber) while nothing is being kept: paused or on a break.
+        val dotColor = if (live.skipping || live.paused) Color(0xFFFFB300) else RecordRed.copy(alpha = dotAlpha)
+        Box(Modifier.size(8.dp).background(dotColor, CircleShape))
         val where = if (live.mode == RecordMode.SERVER) "REC server " else "REC "
         val phase = when (live.serverPhase) {
             ServerPhase.STARTING -> " · starting"
@@ -805,16 +816,37 @@ private fun RecPillRow(live: RecordingManager.Live, showName: Boolean) {
             ServerPhase.UNREACHABLE -> " · server not answering"
             else -> ""
         }
+        val timer = when {
+            live.paused -> " · paused"
+            live.skipping -> " · on a break"
+            else -> ""
+        }
+        val countdown = RecordPlanForm.countdown(live.plan, live.timelineMs)?.let { " · $it" } ?: ""
         Text(
-            where + RecordingFormat.duration(live.durationMs) + " · " + DataUsage.format(live.bytes) + phase +
+            where + RecordingFormat.duration(live.durationMs) + " · " + DataUsage.format(live.bytes) + timer + countdown + phase +
                 if (showName) " · ${live.channelName}" else "",
-            Modifier.padding(start = 6.dp),
+            Modifier.padding(start = 6.dp).weight(1f, fill = false),
             color = Color.White,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (live.pausable && !live.stopping) {
+            Text(
+                if (live.paused) "Resume" else "Pause",
+                Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .clickable(onClick = onTogglePause)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -976,7 +1008,7 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
                 muted = colors.muted,
                 accent = colors.accent,
                 error = cs.error,
-                onChoose = { mode -> ui.recordHandler(mode) },
+                onChoose = { mode, plan -> ui.recordHandler(mode, plan) },
             )
         } else {
             Row(

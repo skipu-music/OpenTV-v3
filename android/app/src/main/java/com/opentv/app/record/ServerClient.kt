@@ -13,6 +13,8 @@ class ServerRequest(
     val height: Int,
     val name: String,
     val channelId: String,
+    /** The viewer's timer (stop time and breaks); the server carries it out. */
+    val plan: RecordPlan = RecordPlan.NONE,
 )
 
 /** One recording job on the server, as the server reports it. */
@@ -28,6 +30,17 @@ class ServerJob(
     /** Time left before the server stops by itself because the phone is away; null once finished. */
     val awayLeftMs: Long?,
     val extension: String,
+    /**
+     * The stop time the server holds for this job; null when the server did not say (an older server that does not
+     * know about timers: it would record without any limit).
+     */
+    val stopAfterMs: Long? = null,
+    /** Where the recording is on its own clock (kept parts and left-out parts together). */
+    val elapsedMs: Long = 0L,
+    /** The viewer pressed Pause (and the server did not get Resume yet). */
+    val paused: Boolean = false,
+    /** The recording is inside one of its breaks right now: nothing is being kept. */
+    val onBreak: Boolean = false,
 ) {
     val isFinished: Boolean get() = state == DONE || state == FAILED
 
@@ -49,6 +62,10 @@ class ServerJob(
                 awayLimitMs = m.jsonLong("awayLimitMs") ?: AWAY_DEFAULT_MS,
                 awayLeftMs = m.jsonLong("awayLeftMs"),
                 extension = m.jsonString("extension") ?: "ts",
+                stopAfterMs = m.jsonLong("stopAfterMs"),
+                elapsedMs = m.jsonLong("elapsedMs") ?: 0L,
+                paused = m.jsonBool("paused") ?: false,
+                onBreak = m.jsonBool("onBreak") ?: false,
             )
         }
 
@@ -78,6 +95,12 @@ interface ServerApi {
 
     fun delete(id: String)
 
+    /**
+     * Pause (true) or resume (false) the recording; nothing is kept while it is paused. An older server answers
+     * "not found" (see [ServerWorker]).
+     */
+    fun setPaused(id: String, paused: Boolean): ServerJob = throw ServerException(404, "not_found", null)
+
     /** Copies the file from byte [from] on into [out]; stops early (without error) when [cancelled] says so. */
     fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult
 }
@@ -93,15 +116,15 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
     }
 
     override fun create(request: ServerRequest): ServerJob {
-        val body = MiniJson.write(
-            linkedMapOf(
-                "url" to request.url,
-                "quality" to request.quality,
-                "height" to request.height,
-                "name" to request.name,
-                "channelId" to request.channelId,
-            ),
+        val fields = linkedMapOf<String, Any?>(
+            "url" to request.url,
+            "quality" to request.quality,
+            "height" to request.height,
+            "name" to request.name,
+            "channelId" to request.channelId,
         )
+        if (!request.plan.isPlain) fields.putAll(request.plan.toWire())
+        val body = MiniJson.write(fields)
         return job(call("POST", "/jobs", body, WAKE_READ_MS))
     }
 
@@ -113,6 +136,9 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
     override fun delete(id: String) {
         call("DELETE", "/jobs/${enc(id)}", null, QUICK_READ_MS)
     }
+
+    override fun setPaused(id: String, paused: Boolean): ServerJob =
+        job(call("POST", "/jobs/${enc(id)}/" + (if (paused) "pause" else "resume"), "{}", QUICK_READ_MS))
 
     override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
         val conn = open("GET", "/jobs/${enc(id)}/file", FILE_READ_MS)

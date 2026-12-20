@@ -44,6 +44,7 @@ USER_AGENT = "Mozilla/5.0 (Linux; Android 14) OpenTV"
 RUNNING = ("starting", "recording")
 MAX_BODY = 64 * 1024          # request bodies are tiny JSON objects
 CHUNK = 64 * 1024             # file download / pipe read chunk
+TS_PACKET = 188               # MPEG-TS packet size: a recording resumes at a packet boundary
 STOP_GRACE_S = 30             # SIGINT -> SIGKILL escalation
 STOP_WAIT_S = 120             # how long POST /stop and DELETE block at most
 TRIM_TIMEOUT_S = 600
@@ -405,11 +406,131 @@ def humanize_ffmpeg(tail) -> str:
 
 
 # --------------------------------------------------------------------------
+# MPEG-TS clock: how far into the programme a chunk of the recording is
+# --------------------------------------------------------------------------
+PCR_WRAP = (1 << 33) * 300         # the PCR is a 33-bit counter of 90 kHz ticks plus a 9-bit 27 MHz extension
+PCR_JUMP_MAX = 30 * 27_000_000     # a larger step forward than this (30 s) is a discontinuity, not time passing
+
+
+def pcr_of_chunk(chunk: bytes, first_packet: int) -> Optional[int]:
+    """The last PCR (27 MHz ticks) in the whole 188-byte packets of `chunk` that start at index `first_packet`,
+    or None when there is none."""
+    last = None
+    i, n = first_packet, len(chunk)
+    while i + 12 <= n:
+        # sync byte, adaptation field present, long enough for flags + PCR, PCR flag set
+        if chunk[i] == 0x47 and chunk[i + 3] & 0x20 and chunk[i + 4] >= 7 and chunk[i + 5] & 0x10:
+            b = chunk[i + 6:i + 12]
+            base = (b[0] << 25) | (b[1] << 17) | (b[2] << 9) | (b[3] << 1) | (b[4] >> 7)
+            last = base * 300 + (((b[4] & 1) << 8) | b[5])
+        i += TS_PACKET
+    return last
+
+
+class PcrClock:
+    """Media time of one ffmpeg run, read from the PCRs in its output: milliseconds since its first PCR.
+
+    Never goes backwards; a counter wrap is handled, a jump is ignored."""
+
+    def __init__(self):
+        self.prev: Optional[int] = None
+        self.acc = 0
+        self.ms = 0
+
+    def feed(self, chunk: bytes, pos: int) -> int:
+        """`pos` = how many bytes of this run came before `chunk` (it tells where the packets start)."""
+        pcr = pcr_of_chunk(chunk, (-pos) % TS_PACKET)
+        if pcr is None:
+            return self.ms
+        if self.prev is not None:
+            delta = (pcr - self.prev) % PCR_WRAP
+            if delta <= PCR_JUMP_MAX:
+                self.acc += delta
+        self.prev = pcr
+        self.ms = self.acc // 27_000
+        return self.ms
+
+
+# --------------------------------------------------------------------------
+# The viewer's timer: when to stop, and which stretches to leave out
+# --------------------------------------------------------------------------
+MAX_PLAN_MS = 24 * 3600 * 1000     # the longest custom stop time: one day
+MAX_BREAKS = 40
+
+
+class RecordPlan:
+    """stop_after_ms (0 = none) and break windows, both measured on the recording's own (media) clock.
+
+    Breaks count towards the stop time: stop after 60 min with a break from minute 12 to 15 ends at minute 60 and
+    keeps 57 minutes of video.  Pure logic, no I/O."""
+
+    def __init__(self, stop_after_ms: int = 0, breaks=()):
+        self.stop_after_ms = max(0, int(stop_after_ms))
+        self.breaks = self.normalise(breaks, self.stop_after_ms)
+
+    @staticmethod
+    def normalise(raw, stop_after_ms: int):
+        """Drop empty windows, order them, join those that touch or overlap, cut them to the stop time."""
+        cleaned = []
+        for start, length in raw:
+            if length <= 0:
+                continue
+            end = int(start + length)                        # (a window that begins before 0 is cut at 0)
+            start = max(0, int(start))
+            if end > start:
+                cleaned.append((start, end))
+        cleaned.sort()
+        joined: list = []
+        for start, end in cleaned:
+            if joined and start <= joined[-1][1]:
+                joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+            else:
+                joined.append((start, end))
+        if stop_after_ms > 0:
+            joined = [(a, min(b, stop_after_ms)) for a, b in joined if a < stop_after_ms]
+        return joined[:MAX_BREAKS]
+
+    @property
+    def is_plain(self) -> bool:
+        return self.stop_after_ms <= 0 and not self.breaks
+
+    def in_break(self, t_ms: float) -> bool:
+        return any(a <= t_ms < b for a, b in self.breaks)
+
+    def stop_due(self, t_ms: float) -> bool:
+        return self.stop_after_ms > 0 and t_ms >= self.stop_after_ms
+
+    @classmethod
+    def parse(cls, body: dict) -> "RecordPlan":
+        """The optional "stopAfterMs" and "breaks" of POST /jobs; raises ApiError(400) for nonsense."""
+        stop = body.get("stopAfterMs", 0)
+        if stop is None:
+            stop = 0
+        if isinstance(stop, bool) or not isinstance(stop, int) or stop < 0 or stop > MAX_PLAN_MS:
+            raise ApiError(400, "bad_request", "stopAfterMs must be an integer from 0 to 86400000")
+        raw = body.get("breaks", [])
+        if raw is None:
+            raw = []
+        if not isinstance(raw, list) or len(raw) > MAX_BREAKS:
+            raise ApiError(400, "bad_request", f"breaks must be a list of at most {MAX_BREAKS} items")
+        windows = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ApiError(400, "bad_request", "each break must be an object with startMs and lengthMs")
+            start, length = item.get("startMs"), item.get("lengthMs")
+            for v in (start, length):
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > MAX_PLAN_MS:
+                    raise ApiError(400, "bad_request", "startMs and lengthMs must be integers from 0 to 86400000")
+            windows.append((start, length))
+        return cls(stop, windows)
+
+
+# --------------------------------------------------------------------------
 # Job model
 # --------------------------------------------------------------------------
 class Job:
     def __init__(self, job_id, name, channel_id, away_limit_ms, directory, url=None,
-                 quality="SAME", height=0):
+                 quality="SAME", height=0, plan=None):
         self.id = job_id
         self.name = name
         self.channel_id = channel_id
@@ -417,6 +538,11 @@ class Job:
         self.dir = directory
         self.rec_path = os.path.join(directory, "rec.ts")
         self.url, self.quality, self.height = url, quality, height   # memory only, never persisted
+        self.plan = plan or RecordPlan()
+        self.paused = False          # the viewer pressed Pause (nothing is written until Resume)
+        self.timeline_ms = 0         # where the recording is on its media clock (kept and left-out parts together)
+        self.seen_bytes = 0          # bytes that arrived from ffmpeg, kept or not
+        self.skipped_ms = 0          # media time left out so far (breaks and pauses)
         self.state = "starting"
         self.reason: Optional[str] = None
         self.detail: Optional[str] = None
@@ -442,13 +568,23 @@ class Job:
         self.out = None              # open rec.ts
 
     # -- derived values -----------------------------------------------------
+    def skipping(self, timeline_ms: Optional[int] = None) -> bool:
+        """True while nothing should be written: paused, or inside a break."""
+        return self.paused or self.plan.in_break(self.timeline_ms if timeline_ms is None else timeline_ms)
+
+    def limit_ms(self, cfg) -> int:
+        """The longest this job may record: the server's limit, or the viewer's own (longer) stop time."""
+        base = int(cfg.max_job_s * 1000)
+        return self.plan.stop_after_ms + 60_000 if self.plan.stop_after_ms > base else base
+
     def duration_ms(self) -> int:
+        """Length of the video that was kept (what the file holds)."""
         if self.state not in RUNNING:
             return self.final_duration_ms
         cur = self.run_out_ms
         if cur <= 0 and self.run_data_t0 is not None:     # no -progress yet: wall clock
             cur = int((time.monotonic() - self.run_data_t0) * 1000)
-        return self.prior_ms + max(cur, 0)
+        return max(0, self.prior_ms + max(cur, 0) - self.skipped_ms)
 
     def away_left_ms(self) -> Optional[int]:
         if self.state not in RUNNING:
@@ -457,6 +593,7 @@ class Job:
         return max(0, int(self.away_limit_ms - age))
 
     def to_json(self) -> dict:
+        running = self.state in RUNNING
         return {
             "id": self.id, "state": self.state, "reason": self.reason, "detail": self.detail,
             "name": self.name, "channelId": self.channel_id,
@@ -464,6 +601,11 @@ class Job:
             "durationMs": self.duration_ms(), "bytes": self.bytes,
             "awayLimitMs": self.away_limit_ms, "awayLeftMs": self.away_left_ms(),
             "extension": "ts",
+            # the viewer's timer: what was asked for and where the recording is on its clock
+            "stopAfterMs": self.plan.stop_after_ms,
+            "elapsedMs": self.timeline_ms if running else 0,
+            "paused": bool(self.paused and running),
+            "onBreak": bool(running and self.plan.in_break(self.timeline_ms)),
         }
 
     @classmethod
@@ -606,7 +748,8 @@ class JobManager:
                 job.last_beat = time.monotonic()
 
     # -- create / stop / delete -----------------------------------------------------
-    def create(self, url: str, quality: str, height: int, name: str, channel_id: str) -> Job:
+    def create(self, url: str, quality: str, height: int, name: str, channel_id: str,
+               plan: Optional[RecordPlan] = None) -> Job:
         with self.lock:
             if self.closing:
                 raise ApiError(503, "shutting_down", "the server is restarting")
@@ -618,11 +761,19 @@ class JobManager:
             job_id = secrets.token_urlsafe(16)
             directory = os.path.join(self.cfg.data_dir, job_id)
             os.makedirs(directory)
-            job = Job(job_id, name, channel_id, self.cfg.away_limit_ms, directory, url, quality, height)
+            job = Job(job_id, name, channel_id, self.cfg.away_limit_ms, directory, url, quality, height, plan)
             self.jobs[job_id] = job
             self._persist(job)
         log(f"job {job.id} start")
         threading.Thread(target=self._runner, args=(job,), name=f"job-{job.id[:6]}", daemon=True).start()
+        return job
+
+    def set_paused(self, job: Job, paused: bool) -> Job:
+        """Pause / Resume (also a heartbeat). Idempotent; a finished job is returned unchanged."""
+        with self.lock:
+            if job.state in RUNNING:
+                job.last_beat = time.monotonic()
+                job.paused = paused
         return job
 
     def request_stop(self, job: Job, reason: str, keep_ms: Optional[int] = None) -> bool:
@@ -644,7 +795,7 @@ class JobManager:
                 else:
                     self.request_stop(job, "USER", keep_ms)
             elif (job.state == "done" and job.reason == "PHONE_AWAY" and keep_ms is not None
-                  and 0 < keep_ms < job.final_duration_ms and job.bytes > 0
+                  and 0 < keep_ms < job.final_duration_ms and job.bytes > 0 and job.skipped_ms == 0
                   and not job.deleted and not job.late_trim):
                 # The viewer pressed stop while the phone was offline, but only got through after the server had
                 # already given up waiting: cut the recording back to where they stopped (only once).
@@ -717,16 +868,16 @@ class JobManager:
         job.out = open(job.rec_path, "ab")
         zero_launches = 0
         while not job.stop_reason:
-            before = job.bytes
+            before = job.seen_bytes                              # (data that arrived, kept or not)
             result = self._run_ffmpeg(job, src)
             if job.stop_reason:
                 break
-            if job.bytes == before:
+            if job.seen_bytes == before:
                 job.fail_detail = humanize_ffmpeg(result.stderr_tail)
             if result.rc == 0 and self._stream_finished(job, src, result):
                 self.request_stop(job, "ENDED")
                 break
-            if job.bytes == 0:
+            if job.seen_bytes == 0:
                 zero_launches += 1
                 if zero_launches >= MAX_ZERO_LAUNCHES:
                     self.request_stop(job, "START_FAIL")
@@ -811,23 +962,24 @@ class JobManager:
 
     # -- ffmpeg pipe readers --------------------------------------------------------
     def _pump(self, job: Job, stream) -> None:
-        """stdout -> rec.ts, counting bytes; the first chunk flips starting -> recording."""
+        """stdout -> rec.ts, counting bytes; the first chunk flips starting -> recording.
+
+        The viewer's timer is carried out here, on the recording's own clock (the PCRs in the stream, so it is the
+        same clock the phone uses for its own recordings): while paused or inside a break the data is read (so ffmpeg
+        keeps running and the channel stays connected) but not written, and writing starts again at the next whole
+        188-byte MPEG-TS packet.  The chunk that reaches the stop time is the last one written."""
         writing = True
+        clock = PcrClock()
+        pos = 0                    # bytes of this ffmpeg run read so far (start of the current chunk)
+        resync = False             # something was left out: carry on at the next whole packet
         while True:
             chunk = stream.read(CHUNK)
             if not chunk:
                 return
             if not writing:
                 continue                                          # keep draining so ffmpeg can exit
-            try:
-                job.out.write(chunk)
-                job.out.flush()
-            except (OSError, ValueError):                         # typically ENOSPC
-                writing = False
-                self.request_stop(job, "DISK_FULL")
-                continue
-            job.bytes += len(chunk)
             now = time.monotonic()
+            job.seen_bytes += len(chunk)
             job.last_data_t = now
             if job.run_data_t0 is None:
                 job.run_data_t0 = now
@@ -836,6 +988,36 @@ class JobManager:
                     if job.state == "starting":
                         job.state, job.started_ms = "recording", now_ms()
                         self._persist(job)
+            before = job.timeline_ms
+            timeline = max(before, job.prior_ms + clock.feed(chunk, pos))
+            job.timeline_ms = timeline
+            skipping = job.skipping((before + timeline) // 2)           # decided by the middle of the chunk
+            stop_now = job.plan.stop_due(timeline)
+            if skipping:
+                job.skipped_ms += timeline - before
+                resync = True
+            else:
+                data = chunk
+                if resync:
+                    start = (-pos) % TS_PACKET
+                    if start < len(chunk):
+                        resync = False
+                        data = chunk[start:] if start else chunk
+                    else:
+                        data = b""                                # the next whole packet is in a later chunk
+                if data:
+                    try:
+                        job.out.write(data)
+                        job.out.flush()
+                    except (OSError, ValueError):                 # typically ENOSPC
+                        writing = False
+                        self.request_stop(job, "DISK_FULL")
+                        continue
+                    job.bytes += len(data)
+            pos += len(chunk)
+            if stop_now:
+                self.request_stop(job, "TIMER")
+                writing = False                                   # nothing after the stop time
 
     @staticmethod
     def _read_progress(job: Job, fd: int) -> None:
@@ -866,12 +1048,13 @@ class JobManager:
             pass
         reason = job.stop_reason or "ERROR"
         note = None
-        if (reason == "USER" and job.keep_ms is not None and job.bytes > 0
+        # (A recording with parts left out cannot be cut by "keep this many ms": its clock is not the file's.)
+        if (reason == "USER" and job.keep_ms is not None and job.bytes > 0 and job.skipped_ms == 0
                 and job.keep_ms < job.duration_ms() and not job.deleted):
             note = self._trim(job, job.keep_ms)
         cfg = self.cfg
         with self.lock:
-            job.final_duration_ms = job.prior_ms
+            job.final_duration_ms = max(0, job.prior_ms - job.skipped_ms)
             job.ended_ms = now_ms()
             if job.bytes > 0:
                 job.state = "done"
@@ -881,6 +1064,7 @@ class JobManager:
                     "NO_DATA": "The channel stopped sending data",
                     "DISK_FULL": "The server ran out of disk space",
                     "TIME_LIMIT": "Reached the maximum recording length",
+                    "TIMER": "Stopped at the time you set",
                     "RESTART": "The server restarted while recording; what was recorded is kept",
                     "ERROR": job.fail_detail or "The recording was interrupted by an error",
                 }.get(job.reason)
@@ -894,9 +1078,14 @@ class JobManager:
                     "NO_DATA": ("NO_DATA", nodata),
                     "START_TIMEOUT": ("NO_DATA", nodata),
                     "TIME_LIMIT": ("ERROR", "The time limit was reached before any data arrived"),
+                    "TIMER": ("NO_DATA", "The stop time came before the channel sent any data"),
                     "DISK_FULL": ("ERROR", "Not enough free disk space on the server"),
                     "RESTART": ("ERROR", "The server restarted before anything was recorded"),
                 }.get(reason, ("ERROR", job.fail_detail or "The recording could not be started"))
+            if job.state == "failed" and job.seen_bytes > 0 and reason in ("USER", "TIMER", "ENDED", "PHONE_AWAY"):
+                # data did arrive, but all of it fell in a break or a pause
+                job.reason = "NO_DATA"
+                job.detail = "Nothing was recorded: the whole time was a break or a pause"
             self._persist(job)
             job.done_event.set()
         log(f"job {job.id} end reason={job.reason} state={job.state}")
@@ -952,11 +1141,11 @@ class JobManager:
                     self.request_stop(job, "PHONE_AWAY")
                 elif low_disk:
                     self.request_stop(job, "DISK_FULL")
-                elif job.duration_ms() >= cfg.max_job_s * 1000:
+                elif job.duration_ms() >= job.limit_ms(cfg):
                     self.request_stop(job, "TIME_LIMIT")
-                elif job.bytes == 0 and now - job.created_mono > cfg.start_timeout_s:
+                elif job.seen_bytes == 0 and now - job.created_mono > cfg.start_timeout_s:
                     self.request_stop(job, "START_TIMEOUT")
-                elif job.bytes > 0 and job.last_data_t and now - job.last_data_t > cfg.no_data_s:
+                elif job.seen_bytes > 0 and job.last_data_t and now - job.last_data_t > cfg.no_data_s:
                     self.request_stop(job, "NO_DATA")
         self.prune()
 
@@ -1058,6 +1247,7 @@ class Server(http.server.ThreadingHTTPServer):
 _ID = r"([A-Za-z0-9_-]{16,64})"
 _R_JOB = re.compile(rf"^/jobs/{_ID}$")
 _R_STOP = re.compile(rf"^/jobs/{_ID}/stop$")
+_R_PAUSE = re.compile(rf"^/jobs/{_ID}/(pause|resume)$")
 _R_FILE = re.compile(rf"^/jobs/{_ID}/file$")
 _QUALITIES = ("SAME", "BEST", "SAVER")
 
@@ -1239,6 +1429,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep <= 0):
                 raise ApiError(400, "bad_request", "keepMs must be a positive integer or null")
             return self._json(200, mgr.stop(job, keep).to_json())
+        m = _R_PAUSE.match(path)
+        if m:
+            if method != "POST":
+                raise ApiError(405, "method_not_allowed")
+            job = self._job(m.group(1))
+            return self._json(200, mgr.set_paused(job, m.group(2) == "pause").to_json())
         m = _R_JOB.match(path)
         if m:
             if method == "GET":
@@ -1271,8 +1467,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise ApiError(400, "bad_request", "height must be a non-negative integer")
         if not isinstance(name, str) or not isinstance(channel_id, str):
             raise ApiError(400, "bad_request", "name and channelId must be strings")
+        plan = RecordPlan.parse(body)
         check_url(url, app.cfg.allow_private)
-        job = app.manager.create(url, quality.upper(), min(height, 10000), name[:200], channel_id[:200])
+        job = app.manager.create(url, quality.upper(), min(height, 10000), name[:200], channel_id[:200], plan)
         self._json(201, job.to_json())
 
     # -- GET/HEAD /jobs/{id}/file ----------------------------------------------------

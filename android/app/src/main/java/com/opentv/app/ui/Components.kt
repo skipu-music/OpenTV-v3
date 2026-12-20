@@ -3,6 +3,7 @@ package com.opentv.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.opentv.app.MainViewModel
+import com.opentv.app.R
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.data.LogoCache
 import com.opentv.app.ui.theme.Glass
@@ -84,7 +87,9 @@ fun ThemeToggle(vm: MainViewModel) {
 }
 
 /**
- * A channel's logo, or its first letter when there is none / it cannot be loaded.
+ * A channel's logo, or the OpenTV icon when the real logo does not show: the channel has none, it is not loaded
+ * (data saver), the phone is offline and it was never cached, or it failed to load. While a logo is still being
+ * fetched the tile stays empty, so the icon does not flash on every card.
  *
  * [background] = null uses the theme tile colour; the player's circular strip passes white so any
  * logo (usually drawn for a white background) is readable. Logos shown here are read from the
@@ -102,20 +107,13 @@ fun ChannelLogo(
 ) {
     val cs = MaterialTheme.colorScheme
     val tile = background ?: if (glass) Glass.Row else cs.surfaceVariant
-    val letterColor = when {
-        background != null -> Color(0xFF0E1116) // dark letter on the custom (light) tile
-        glass -> Glass.Text
-        else -> cs.onSurfaceVariant
-    }
-    val initial: @Composable () -> Unit = {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                ref.name.take(1).uppercase(),
-                color = letterColor,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-            )
-        }
+    val defaultIcon: @Composable () -> Unit = {
+        Image(
+            painter = painterResource(R.drawable.default_logo),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(contentPadding / 2),
+        )
     }
     Box(modifier.clip(shape).background(tile), contentAlignment = Alignment.Center) {
         if (showLogo && ref.logo.isNotBlank()) {
@@ -126,10 +124,10 @@ fun ChannelLogo(
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().padding(contentPadding),
-                loading = { initial() },
-                error = { initial() },
+                loading = { },
+                error = { defaultIcon() },
             )
-        } else initial()
+        } else defaultIcon()
     }
 }
 

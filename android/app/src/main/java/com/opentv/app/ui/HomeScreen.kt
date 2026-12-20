@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
 import com.opentv.app.Screen
 import com.opentv.app.Tab
+import com.opentv.app.data.BrowseSource
+import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.stats.SecretTaps
 
@@ -55,8 +56,8 @@ private val RecordingRed = Color(0xFFFF4D4D)
 private val HeroTop = Color(0xFF1E5FBF)
 private val HeroBottom = Color(0xFF0B1F3F)
 
-/** How many countries the "Popular countries" row shows (the Browse tab has all of them). */
-private const val POPULAR_COUNTRIES = 20
+/** How many genres sit on the home screen as small pills (the "Genres" pill opens all of them). */
+private const val TOP_GENRES = 5
 
 /**
  * The home screen, in the style of a TV app: a big "continue watching" banner, then rows of channel cards
@@ -66,17 +67,18 @@ private const val POPULAR_COUNTRIES = 20
 fun HomeScreen(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<ChannelRef>>(emptyList()) }
+    var pickGenre by remember { mutableStateOf(false) }
     val secretTaps = remember { SecretTaps() }
-    LaunchedEffect(query) { results = vm.repo.search(query) }
 
     val q = query.trim().lowercase()
     val showLogo = !vm.playback.dataSaver
     val playingId = vm.playback.channel?.id
-    val recents = vm.library.recents.toList()
-    val favorites = vm.library.favorites.toList()
+    val recents = vm.visible(vm.library.recents.toList())
+    val favorites = vm.visible(vm.library.favorites.toList())
+    val results = remember(query, vm.offer) { CatalogFilter.search(vm.offer, query) }
     val matchingCountries = if (q.isEmpty()) emptyList() else vm.countries.filter { it.name.lowercase().contains(q) }
-    val popularCountries = remember(vm.countries) { vm.countries.sortedByDescending { it.count }.take(POPULAR_COUNTRIES) }
+    // a few big genres as small pills; the "Genres" pill opens the list of all of them
+    val topGenres = remember(vm.genres) { vm.genres.take(TOP_GENRES) }
 
     LazyColumn(
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
@@ -142,7 +144,7 @@ fun HomeScreen(vm: MainViewModel) {
                         flagEmoji(c.code),
                         c.name,
                         c.count,
-                        onClick = { vm.navigate(Screen.Country(c.code)) },
+                        onClick = { vm.showBrowse(BrowseSource.ByCountry(c.code)) },
                         modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
                     )
                 }
@@ -176,42 +178,56 @@ fun HomeScreen(vm: MainViewModel) {
             }
         }
         if (vm.genres.isNotEmpty()) {
-            item { SectionHeader("Genres") { vm.selectTab(Tab.BROWSE) } }
+            item { SectionHeader("Genres") }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(vm.genres) { g ->
+                    item { GenreChip("Genres", active = false, onClick = { pickGenre = true }) }
+                    items(topGenres) { g ->
                         Text(
                             g.name,
                             Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(cs.surfaceVariant)
-                                .clickable { vm.navigate(Screen.Genre(g.id)) }
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                                .clickable { vm.showBrowse(BrowseSource.All, g.id) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             color = cs.onSurface,
+                            fontSize = 13.sp,
                             maxLines = 1,
                         )
                     }
                 }
             }
         }
-        if (popularCountries.isNotEmpty()) {
-            item { SectionHeader("Popular countries") { vm.selectTab(Tab.BROWSE) } }
+        if (vm.countries.isNotEmpty() || vm.otherSportsCount > 0) {
+            item { SectionHeader("Channels by country") { vm.showBrowse(BrowseSource.All) } }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(popularCountries) { c ->
+                    items(vm.countries) { c ->
                         BrowseCard(
                             flagEmoji(c.code),
                             c.name,
                             c.count,
-                            onClick = { vm.navigate(Screen.Country(c.code)) },
+                            onClick = { vm.showBrowse(BrowseSource.ByCountry(c.code)) },
                             modifier = Modifier.width(190.dp),
                         )
+                    }
+                    if (vm.otherSportsCount > 0) {
+                        item {
+                            BrowseCard(
+                                "\u26BD",
+                                "Sports of other countries",
+                                vm.otherSportsCount,
+                                onClick = { vm.showBrowse(BrowseSource.OtherSports) },
+                                modifier = Modifier.width(190.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -227,6 +243,18 @@ fun HomeScreen(vm: MainViewModel) {
                 )
             }
         }
+    }
+
+    if (pickGenre) {
+        GenrePickerDialog(
+            genres = vm.genres,
+            selected = null,
+            onSelect = { id ->
+                pickGenre = false
+                vm.showBrowse(BrowseSource.All, id)
+            },
+            onDismiss = { pickGenre = false },
+        )
     }
 }
 

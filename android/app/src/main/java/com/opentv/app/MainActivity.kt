@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         vm.updater.check()
         vm.updater.onAppForeground()
+        vm.health.refresh()
         vm.onAppVisibleChanged(true)
     }
 

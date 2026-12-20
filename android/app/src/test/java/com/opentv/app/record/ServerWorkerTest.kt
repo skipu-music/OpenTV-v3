@@ -48,6 +48,13 @@ class FakeApi : ServerApi {
     override fun delete(id: String) {
         calls += "delete"
     }
+    var onSetPaused: (Boolean) -> ServerJob = { p -> fakeJob().let { ServerJob(it.id, it.state, null, null, 0, 0, it.awayLimitMs, it.awayLeftMs, "ts", 0L, 0L, p, false) } }
+    val pauseCalls = ArrayList<Boolean>()
+    override fun setPaused(id: String, paused: Boolean): ServerJob {
+        calls += if (paused) "pause" else "resume"
+        pauseCalls += paused
+        return onSetPaused(paused)
+    }
     override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
         calls += "download@$from"
         return onDownload(from, out)
@@ -68,6 +75,8 @@ class ServerWorkerTest {
         var online: () -> Boolean = { true }
         var cancelAt = Long.MAX_VALUE
         var wallStart = 1_000_000_000L
+        var wantPaused: () -> Boolean = { false }
+        var pauseUnsupported = 0
 
         fun worker() = ServerWorker(
             api, clock, { wallStart + clock.t }, { online() }, { clock.t >= cancelAt },
@@ -79,7 +88,11 @@ class ServerWorkerTest {
                     seen.phases += phase
                     seen.awayLeft += awayLeftMs
                 }
+                override fun onPauseUnsupported() {
+                    pauseUnsupported++
+                }
             },
+            { wantPaused() },
         )
     }
 
@@ -277,5 +290,106 @@ class ServerWorkerTest {
         val r = s.worker().run(request, s.wallStart)
         assertEquals(LiveResult.How.ENDED_BY_SERVER, r.how)
         assertEquals("ENDED", r.job?.reason)
+    }
+
+    // ---- the viewer's timer and Pause ------------------------------------------------------------------------
+    private fun timerJob(stopAfter: Long?, paused: Boolean = false) =
+        ServerJob("job1", ServerJob.RECORDING, null, null, 0, 0, 30 * 60_000L, 30 * 60_000L, "ts", stopAfter, 0L, paused, false)
+
+    @Test
+    fun anOlderServerThatIgnoresTheTimerIsStoppedAtOnce() {
+        val api = FakeApi()
+        api.onCreate = { fakeJob() } // no stopAfterMs in the answer
+        val s = Setup(api)
+        val plan = RecordPlan.ofMinutes(60, emptyList())
+        val r = s.worker().run(ServerRequest("https://x/y.m3u8", "SAME", 0, "Zee", "zee", plan), s.wallStart)
+        assertEquals(LiveResult.How.TIMER_UNSUPPORTED, r.how)
+        assertEquals(ServerWorker.TIMER_UNSUPPORTED_TEXT, r.message)
+        assertEquals(listOf("create", "stop", "delete"), api.calls)
+    }
+
+    @Test
+    fun aNewServerThatKnowsTheTimerKeepsRecording() {
+        val api = FakeApi()
+        api.onCreate = { timerJob(3_600_000L) }
+        api.onGet = { timerJob(3_600_000L) }
+        val s = Setup(api)
+        s.cancelAt = 60_000L
+        val r = s.worker().run(ServerRequest("https://x/y.m3u8", "SAME", 0, "Zee", "zee", RecordPlan.ofMinutes(60, emptyList())), s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+    }
+
+    @Test
+    fun aPlainRequestNeverChecksForTimerSupport() {
+        val s = Setup(FakeApi()) // answers have no stopAfterMs, like an old server
+        s.cancelAt = 30_000L
+        assertEquals(LiveResult.How.STOPPED, s.worker().run(request, s.wallStart).how)
+    }
+
+    @Test
+    fun pressingPauseTellsTheServerRightAwayAndResumeToo() {
+        val api = FakeApi()
+        val s = Setup(api)
+        // the viewer pauses at 40 s and resumes at 100 s
+        s.wantPaused = { s.clock.t in 40_000L until 100_000L }
+        s.cancelAt = 3 * 60_000L
+        var pausedAt = -1L
+        var resumedAt = -1L
+        api.onSetPaused = { p ->
+            if (p && pausedAt < 0) pausedAt = s.clock.t
+            if (!p && resumedAt < 0) resumedAt = s.clock.t
+            timerJob(0L, p)
+        }
+        s.worker().run(request, s.wallStart)
+        assertEquals(listOf(true, false), api.pauseCalls)
+        assertTrue("paused within a second or so, not after the next 15 s beat: $pausedAt", pausedAt in 40_000L..42_000L)
+        assertTrue("resumed quickly: $resumedAt", resumedAt in 100_000L..102_000L)
+    }
+
+    @Test
+    fun anOlderServerWithoutPauseIsToldToTheListenerOnceAndRecordingContinues() {
+        val api = FakeApi()
+        api.onSetPaused = { _ -> throw ServerException(404, "not_found", null) } // the route does not exist
+        val s = Setup(api)
+        s.wantPaused = { true }
+        s.cancelAt = 2 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals("a missing route is not a lost recording", LiveResult.How.STOPPED, r.how)
+        assertEquals(1, s.pauseUnsupported)
+        assertEquals("it did not keep asking", 1, api.pauseCalls.size)
+    }
+
+    @Test
+    fun aMissingJobWhilePausingIsStillALostRecording() {
+        val api = FakeApi()
+        api.onSetPaused = { _ -> throw ServerException(404, "not_found", "no such job") }
+        val s = Setup(api)
+        s.wantPaused = { true }
+        s.cancelAt = 2 * 60_000L
+        assertEquals(LiveResult.How.LOST, s.worker().run(request, s.wallStart).how)
+    }
+
+    @Test
+    fun aPauseThatCannotBeDeliveredIsNotRetriedInATightLoop() {
+        val api = FakeApi()
+        api.onSetPaused = { _ -> throw IOException("offline") }
+        val s = Setup(api)
+        s.wantPaused = { true }
+        s.cancelAt = 60_000L
+        s.worker().run(request, s.wallStart)
+        // one try per beat (5-15 s), not one per 250 ms
+        assertTrue("tried ${api.pauseCalls.size} times", api.pauseCalls.size in 2..15)
+    }
+
+    @Test
+    fun aJobThatIsAlreadyPausedOnTheServerStartsInStep() {
+        val api = FakeApi()
+        api.onGet = { _ -> timerJob(0L, paused = true) }
+        val s = Setup(api)
+        s.wantPaused = { true } // the app adopted it and knows it is paused
+        s.cancelAt = 60_000L
+        val r = s.worker().run(request, s.wallStart, existing = timerJob(0L, paused = true))
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertTrue("nothing to tell the server", api.pauseCalls.isEmpty())
     }
 }

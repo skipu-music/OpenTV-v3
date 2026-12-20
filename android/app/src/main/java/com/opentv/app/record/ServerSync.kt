@@ -192,6 +192,7 @@ class ServerSync(
             "NO_DATA" -> StopReason.NO_DATA
             "DISK_FULL" -> StopReason.STORAGE_FULL
             "TIME_LIMIT" -> StopReason.TIME_LIMIT
+            "TIMER" -> StopReason.TIMER
             else -> StopReason.ERROR
         }
     }
