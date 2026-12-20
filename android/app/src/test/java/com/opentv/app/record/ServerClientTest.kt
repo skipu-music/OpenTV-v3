@@ -1,7 +1,9 @@
 package com.opentv.app.record
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -12,11 +14,11 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.ServerSocket
 
 /** The HTTP client against a local server that speaks the recorder server's protocol (server/README.md). */
 class ServerClientTest {
-    private lateinit var server: HttpServer
+    private lateinit var server: MockWebServer
     private lateinit var base: String
     private val file = ByteArray(5000) { (it % 251).toByte() }
     private val seen = ArrayList<String>()
@@ -26,71 +28,78 @@ class ServerClientTest {
     private var honourRange = true
     private var fileStatus = 200
 
-    private fun send(ex: HttpExchange, code: Int, text: String) = sendBytes(ex, code, text.toByteArray(Charsets.UTF_8), "application/json")
+    private fun send(code: Int, text: String) = MockResponse()
+        .setResponseCode(code)
+        .setHeader("Content-Type", "application/json")
+        .setBody(text)
 
-    private fun sendBytes(ex: HttpExchange, code: Int, data: ByteArray, type: String) {
-        ex.responseHeaders.add("Content-Type", type)
-        ex.sendResponseHeaders(code, if (data.isEmpty()) -1 else data.size.toLong())
-        if (data.isNotEmpty()) ex.responseBody.use { it.write(data) } else ex.close()
-    }
+    private fun sendBytes(code: Int, data: ByteArray, type: String) = MockResponse()
+        .setResponseCode(code)
+        .setHeader("Content-Type", type)
+        .setBody(okio.Buffer().write(data))
 
     private val jobJson = """{"id":"abc123","state":"recording","reason":null,"detail":null,"name":"Zee Bangla","channelId":"z.in","createdAtMs":1,"startedAtMs":2,"endedAtMs":null,"durationMs":15000,"bytes":4096,"awayLimitMs":1800000,"awayLeftMs":1790000,"extension":"ts"}"""
 
     @Before
     fun start() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        base = "http://127.0.0.1:${server.address.port}"
-        server.createContext("/") { ex ->
-            val path = ex.requestURI.path
-            seen += "${ex.requestMethod} $path"
-            auth += ex.requestHeaders.getFirst("Authorization")
-            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            if (body.isNotEmpty()) bodies += body
-            if (ex.requestHeaders.getFirst("Authorization") != "Bearer secretcode") {
-                send(ex, 401, """{"error":"unauthorized"}""")
-                return@createContext
-            }
-            when {
-                path == "/info" -> send(ex, 200, """{"freeBytes":123456789,"running":1,"maxRunning":2,"jobs":1}""")
-                path == "/jobs" && ex.requestMethod == "POST" -> when {
-                    body.contains("\"busy\"") -> send(ex, 429, """{"error":"busy","detail":"Two jobs are already running"}""")
-                    body.contains("\"nonsense\"") -> sendBytes(ex, 502, "<html>Bad gateway</html>".toByteArray(), "text/html")
-                    else -> send(ex, 201, jobJson)
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath ?: "/"
+                val method = request.method ?: "GET"
+                seen += "$method $path"
+                auth += request.getHeader("Authorization")
+                val body = request.body.readUtf8()
+                if (body.isNotEmpty()) bodies += body
+                if (request.getHeader("Authorization") != "Bearer secretcode") {
+                    return send(401, """{"error":"unauthorized"}""")
                 }
-                path == "/jobs/abc123" && ex.requestMethod == "GET" -> send(ex, 200, jobJson)
-                path == "/jobs/abc123/stop" -> send(ex, 200, jobJson.replace("\"recording\"", "\"done\"").replace("\"reason\":null", "\"reason\":\"USER\"").replace("\"awayLeftMs\":1790000", "\"awayLeftMs\":null"))
-                path == "/jobs/abc123" && ex.requestMethod == "DELETE" -> send(ex, 200, "{}")
-                path == "/jobs/abc123/pause" -> send(ex, 200, jobJson.replace("\"extension\":\"ts\"", "\"extension\":\"ts\",\"stopAfterMs\":0,\"elapsedMs\":9000,\"paused\":true,\"onBreak\":false"))
-                path == "/jobs/abc123/resume" -> send(ex, 200, jobJson.replace("\"extension\":\"ts\"", "\"extension\":\"ts\",\"stopAfterMs\":0,\"elapsedMs\":9500,\"paused\":false,\"onBreak\":true"))
-                path == "/jobs/abc123/file" -> {
-                    val h = ex.requestHeaders.getFirst("Range")
-                    ranges += h
-                    val m = Regex("bytes=(\\d+)-").find(h ?: "")
-                    when {
-                        fileStatus != 200 -> send(ex, fileStatus, """{"error":"still_recording"}""")
-                        m != null && honourRange -> {
-                            val from = m.groupValues[1].toInt()
-                            if (from >= file.size) {
-                                ex.responseHeaders.add("Content-Range", "bytes */${file.size}")
-                                send(ex, 416, """{"error":"range_not_satisfiable"}""")
-                            } else {
-                                ex.responseHeaders.add("Content-Range", "bytes $from-${file.size - 1}/${file.size}")
-                                sendBytes(ex, 206, file.copyOfRange(from, file.size), "video/mp2t")
-                            }
-                        }
-                        else -> sendBytes(ex, 200, file, "video/mp2t")
+                return when {
+                    path == "/info" -> send(200, """{"freeBytes":123456789,"running":1,"maxRunning":2,"jobs":1}""")
+                    path == "/jobs" && method == "POST" -> when {
+                        body.contains("\"busy\"") -> send(429, """{"error":"busy","detail":"Two jobs are already running"}""")
+                        body.contains("\"nonsense\"") -> sendBytes(502, "<html>Bad gateway</html>".toByteArray(), "text/html")
+                        else -> send(201, jobJson)
                     }
+                    path == "/jobs/abc123" && method == "GET" -> send(200, jobJson)
+                    path == "/jobs/abc123/stop" -> send(200, jobJson.replace("\"recording\"", "\"done\"").replace("\"reason\":null", "\"reason\":\"USER\"").replace("\"awayLeftMs\":1790000", "\"awayLeftMs\":null"))
+                    path == "/jobs/abc123" && method == "DELETE" -> send(200, "{}")
+                    path == "/jobs/abc123/pause" -> send(200, jobJson.replace("\"extension\":\"ts\"", "\"extension\":\"ts\",\"stopAfterMs\":0,\"elapsedMs\":9000,\"paused\":true,\"onBreak\":false"))
+                    path == "/jobs/abc123/resume" -> send(200, jobJson.replace("\"extension\":\"ts\"", "\"extension\":\"ts\",\"stopAfterMs\":0,\"elapsedMs\":9500,\"paused\":false,\"onBreak\":true"))
+                    path == "/jobs/abc123/file" -> {
+                        val range = request.getHeader("Range")
+                        ranges += range
+                        val match = Regex("bytes=(\\d+)-").find(range ?: "")
+                        when {
+                            fileStatus != 200 -> send( fileStatus, """{"error":"still_recording"}""")
+                            match != null && honourRange -> {
+                                val from = match.groupValues[1].toInt()
+                                if (from >= file.size) {
+                                    MockResponse()
+                                        .setResponseCode(416)
+                                        .setHeader("Content-Range", "bytes */${file.size}")
+                                        .setHeader("Content-Type", "application/json")
+                                        .setBody("""{"error":"range_not_satisfiable"}""")
+                                } else {
+                                    sendBytes(206, file.copyOfRange(from, file.size), "video/mp2t")
+                                        .setHeader("Content-Range", "bytes $from-${file.size - 1}/${file.size}")
+                                }
+                            }
+                            else -> sendBytes(200, file, "video/mp2t")
+                        }
+                    }
+                    path == "/jobs/missing" -> send(404, """{"error":"not_found"}""")
+                    else -> send(404, """{"error":"not_found"}""")
                 }
-                path == "/jobs/missing" -> send(ex, 404, """{"error":"not_found"}""")
-                else -> send(ex, 404, """{"error":"not_found"}""")
             }
         }
         server.start()
+        base = server.url("/").toString().removeSuffix("/")
     }
 
     @After
     fun stop() {
-        server.stop(0)
+        server.shutdown()
     }
 
     private fun client(code: String = "secretcode") = ServerClient("$base/", code)
@@ -229,9 +238,9 @@ class ServerClientTest {
 
     @Test
     fun anUnreachableServerIsAnIOExceptionNotAServerError() {
-        val dead = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val port = dead.address.port
-        dead.stop(0) // nothing listens there now
+        val socket = ServerSocket(0)
+        val port = socket.localPort
+        socket.close() // nothing listens there now
         try {
             ServerClient("http://127.0.0.1:$port", "x").get("abc123")
             fail()
