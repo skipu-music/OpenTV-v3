@@ -47,6 +47,9 @@ class MainActivity : ComponentActivity() {
         vm.openNowPlaying()
     }
 
+    /** The channel was playing when the app left for the "Display over other apps" page. */
+    private var resumeOnReturn = false
+
     /** Coming back to the app: look for a newer release (throttled to every 30 minutes). */
     override fun onStart() {
         super.onStart()
@@ -54,12 +57,10 @@ class MainActivity : ComponentActivity() {
         vm.updater.onAppForeground()
         vm.health.refresh()
         vm.onAppVisibleChanged(true)
-    }
-
-    /** Pressing Home while a channel is playing shrinks it into a floating window. */
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if ((vm.current is Screen.Player || vm.current is Screen.RecordingPlayer) && vm.playback.player.isPlaying) enterPip()
+        if (resumeOnReturn) {
+            resumeOnReturn = false
+            vm.playback.player.playWhenReady = true
+        }
     }
 
     private fun enterPip() {
@@ -86,13 +87,18 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The stream is paused when the app leaves the screen (also when PiP is closed), except while the small floating
-     * window shows it: that one plays on over the other apps.
+     * Leaving the app while the BIG player is open does not play on anywhere (no picture-in-picture, no small window):
+     * the stream is paused. Only a channel that was already in the SMALL floating window plays on over the other apps.
+     * (The player's own picture-in-picture button still works when the viewer taps it.)
      */
     override fun onStop() {
         super.onStop()
         vm.onAppVisibleChanged(false)
-        if (!vm.floatingActive) vm.playback.pause()
+        if (!vm.floatingActive) {
+            // A short visit to Android's "Display over other apps" page: carry on when the viewer is back.
+            resumeOnReturn = vm.leavingForOverlayPage && vm.playback.player.playWhenReady
+            vm.playback.pause()
+        }
     }
 
     companion object {

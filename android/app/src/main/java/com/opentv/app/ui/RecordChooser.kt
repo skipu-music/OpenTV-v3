@@ -119,7 +119,8 @@ fun RecordChooserPanel(
             detail = when {
                 !recorder.serverConfigured -> "Not set up in this app yet."
                 !recorder.hasServerCode -> "Keeps recording even if your phone goes offline. Asks for the access code once."
-                else -> "Keeps recording even if your phone goes offline (up to 30 minutes). Then it is saved on your phone."
+                plan.stopAfterMs > 0L -> "Keeps recording until your stop time, even if your phone goes offline. It is saved on your phone whenever it has internet."
+                else -> "Keeps recording even if your phone goes offline (up to 30 minutes). It is saved on your phone whenever it has internet."
             },
             enabled = recorder.serverConfigured && !checking && formOk,
             text = text,

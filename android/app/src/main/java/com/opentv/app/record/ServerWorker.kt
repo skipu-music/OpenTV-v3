@@ -94,7 +94,12 @@ class ServerWorker(
     private val listener: ServerListener,
     /** True while the viewer wants the recording paused. */
     private val wantPaused: () -> Boolean = { false },
+    /** Brings over what the server has recorded so far, round by round, while it records (null = only at the end). */
+    private val tail: LiveFetch? = null,
 ) {
+    /** How long to wait between two contacts: shorter when the file is being fetched on the way. */
+    private val beatMs = if (tail != null) TAIL_BEAT_MS else BEAT_MS
+
     /**
      * [startedAtMs] is when the viewer pressed record (phone calendar time). [existing] continues a job that is
      * already running on the server (the app was closed and opened again within the 30 minutes).
@@ -137,9 +142,9 @@ class ServerWorker(
         var sentPaused = current.paused
         var pauseSupported = true
         var lastContact = clock.now()
-        var awayLeft: Long? = current.awayLeftMs ?: current.awayLimitMs
+        var awayLeft: Long? = awayLeftOf(current)
         listener.onUpdate(phaseOf(current), current, awayLeft)
-        pause(BEAT_MS, sentPaused)
+        pause(beatMs, sentPaused)
 
         while (!isCancelled()) {
             try {
@@ -162,10 +167,19 @@ class ServerWorker(
                 }
                 current = j
                 lastContact = clock.now()
-                awayLeft = j.awayLeftMs
+                awayLeft = if (j.awayIgnored) null else j.awayLeftMs
                 if (j.isFinished) return LiveResult(j, LiveResult.How.ENDED_BY_SERVER, null, null)
                 listener.onUpdate(phaseOf(j), j, awayLeft)
-                pause(BEAT_MS, if (pauseSupported) sentPaused else null)
+                var more = false
+                if (tail != null && j.state == ServerJob.RECORDING && !isCancelled()) {
+                    more = try {
+                        tail.fetch(j) { isCancelled() || (pauseSupported && wantPaused() != sentPaused) }
+                    } catch (e: RuntimeException) {
+                        false
+                    }
+                }
+                // (still behind: go straight on; every round starts with the server's answer, which is also the sign of life)
+                pause(if (more) 0L else beatMs, if (pauseSupported) sentPaused else null)
             } catch (e: ServerException) {
                 if (e.status == 404) return LiveResult(current, LiveResult.How.LOST, null, null)
                 if (e.status == 401 || e.status == 403) {
@@ -192,6 +206,9 @@ class ServerWorker(
         }
     }
 
+    /** The server's countdown to giving up on the phone; none when the viewer's stop time rules. */
+    private fun awayLeftOf(job: ServerJob): Long? = if (job.awayIgnored) null else job.awayLeftMs ?: job.awayLimitMs
+
     private fun phaseOf(job: ServerJob) = if (job.state == ServerJob.STARTING) ServerPhase.STARTING else ServerPhase.RECORDING
 
     /** The server's countdown, run down by the time since it last answered. */
@@ -216,6 +233,9 @@ class ServerWorker(
     companion object {
         /** How often the phone tells the server it is there (and learns the size so far). */
         const val BEAT_MS = 15_000L
+
+        /** While the file is fetched on the way, the phone looks at the server this often. */
+        const val TAIL_BEAT_MS = 5_000L
         const val OFFLINE_BEAT_MS = 5_000L
         const val RETRY_MS = 3_000L
 

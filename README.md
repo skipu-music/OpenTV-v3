@@ -27,10 +27,17 @@ cd site && python3 -m http.server  # open http://localhost:8000
 - **Data saver**: caps Auto quality at 480p, shrinks the buffer, and skips channel logos.
 - Fill/Fit screen, sleep timer, picture-in-picture, mini player, favorites, recent channels, screen wake lock, lock-screen media controls.
 - **Small floating window**: when you leave the big player (Back) while a channel plays, it carries on in a small 16:9 window on top of the app's other
-  screens, and also on top of other apps when you press Home. Drag it anywhere, tap it to come back to the big player, tap the `✕` to stop the channel.
+  screens. Drag it anywhere, tap it to come back to the big player, tap the `✕` to stop the channel. **Two fingers (pinch) make it bigger or smaller**, as
+  you like (from a small size up to the width of the screen; the size is remembered), and `‹` / `›` on it **change the channel** without leaving the small
+  window. If you then leave the app (Home) *while the small window is on screen*, it plays on over the other apps. If you leave the app *from the big
+  player*, nothing floats and the channel pauses (no picture-in-picture, no small window; the player's own PiP button still works when you tap it).
   It needs Android's **"Display over other apps"** switch for OpenTV (the app asks once and opens that page; the switch is in the player's Settings too).
   While the window is on screen the sound and picture go on in the background (a notification says so); without the permission the channel
-  pauses when the app is left, as before. `player/FloatingPlayer.kt` (window), `FloatingService.kt` (notification / foreground service), `FloatingRules.kt` (tested rules).
+  pauses when the app is left. There is no "LIVE <channel>" strip above the bottom bar any more (it only appears as a fallback when the small window is
+  switched off or not allowed, so a channel that plays can always be reached and stopped).
+  `player/FloatingPlayer.kt` (window), `FloatingService.kt` (notification / foreground service), `FloatingRules.kt` (tested rules, also the pinch maths).
+- **Bottom bar hides while scrolling**: scrolling a list on (finger up) slides Home / Browse / Favorites / Recordings away so the whole list shows; a small
+  scroll back brings it again (`ScrollHider.kt`, unit-tested; applied to every screen that has the bar in `OpenTvApp.kt`).
 
 ## Android app (native, Kotlin + Jetpack Compose + Media3)
 
@@ -119,7 +126,7 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
   to about one piece (the phone) or about one second of data (the server). On a finished (not live) stream, Pause *waits* instead of skipping. Direct streams
   that are not MPEG-TS (for example `.mp4`) cannot have parts left out; they are recorded whole and the app says so. The stop time can be up to 24 h, but **on the phone only up to 5 h 30 min**
   (Android ends a long phone recording after about 6 h, so "On this phone" is greyed out with a note for a longer stop time); the server replaces its own
-  limit (`MAX_JOB_SECONDS`, 6 h) with a longer stop time (the phone still has to check in at least every 30 min). Logic: `record/RecordPlan.kt` (plan, form text and countdown, unit-tested),
+  limit (`MAX_JOB_SECONDS`, 6 h) with a longer stop time (a job with a stop time is not given up when the phone is away). Logic: `record/RecordPlan.kt` (plan, form text and countdown, unit-tested),
   `StreamRecorder` (phone), `server/server.py` (`RecordPlan`, `PcrClock`: the server reads the stream's own timestamps because ffmpeg buffers a few seconds).
   An older recorder server (not redeployed) does not know the timer: the app notices (the job has no `stopAfterMs`), stops and removes that job and tells you
   to update the server; a server without Pause shows "not supported by the server".
@@ -129,9 +136,14 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
   shows up in the gallery / file manager, does not grow the app's data, and stays when the app is uninstalled. Android 10+ needs no storage permission for this
   (MediaStore); on older versions the file goes to the app's folder on the shared storage. Only a small note per recording is kept inside the app.
 - **On the server**: the app sends the channel address to the recorder server (`server/`, on Render). The server records it and keeps recording while the phone is
-  offline. While the phone is online it checks in every 15 s; if the phone has not been online for **30 minutes** the server stops by itself and keeps what it
-  has; if the phone is back earlier, the recording simply goes on until you stop it. After a stop (or when the phone finds a finished job) the file is downloaded
-  into `Movies/OpenTV` (resumable, also from a later app start) and then removed from the server. Pending server jobs are listed at the top of **Recordings**
+  offline. While the phone is online it checks in every 15 s (every 5 s while it also fetches the file). **With a stop time** the recording ends exactly
+  at that time, whether the phone is online or offline. **Without a stop time**, if the phone has not been online for **30 minutes** the server stops by itself
+  and keeps what it has; if the phone is back earlier, the recording simply goes on until you stop it. **The file is downloaded while it is being recorded**:
+  whenever the phone has internet, the part that is new since last time is added to the file in `Movies/OpenTV` (in slices of 4 MB, resumable, also from a later
+  app start; after being offline it carries on from where it stopped; a half-finished file is visible in `Movies/OpenTV` meanwhile). When the recording ends
+  the rest is fetched and the job is removed from the server. If the server has to rewrite the file (a trim after Stop with a shorter length) the phone starts
+  that file again from the beginning (`fileRev`). If the server loses a job for good (a free server forgets everything when it restarts), the part that
+  was already fetched is kept as a normal recording. Logic: `record/ServerTail.kt` (unit-tested). Pending server jobs are listed at the top of **Recordings**
   (retry / discard). If Stop was pressed while the phone was offline and the phone only returns after the server gave up, the file is trimmed to where you stopped.
   The access code is asked once (stored only on the phone, not in the app or this repository). The server address is `recorder-url.txt` (first `https://` line),
   built into the app; empty = the server option is greyed out.
@@ -165,9 +177,15 @@ Build the APK:
 - **Locally** – `node scripts/build-data.mjs`, then open `android/` in Android Studio (Ladybug or newer, JDK 17) and run, or
   `cd android && ./gradlew assembleDebug` (APK in `android/app/build/outputs/apk/debug/`).
 
-**App icon, opening screen** – the launcher icon is the OpenTV TV-with-swirl artwork on a green gradient (an adaptive icon: `mipmap-anydpi-v26/ic_launcher.xml`,
-`drawable/ic_launcher_bg_gradient.xml` + `drawable-nodpi/ic_launcher_art.png`). While the app opens it only shows that icon, gently pulsing, with no text; the update
-check still runs in the background exactly as before (`update/UpdateScreen.kt`, `CheckingScreen`). The same image is the default channel logo (see Offline logos).
+**App icon, opening screen** – the artwork is the supplied OpenTV TV-with-swirl image exactly as it is, on a transparent background (the stray highlight in
+its upper-left corner was removed). The launcher icon is an adaptive icon with a transparent background layer (`mipmap-anydpi-v26/ic_launcher.xml`,
+`drawable-nodpi/ic_launcher_art.png`): there is no coloured tile, so the phone's wallpaper shows behind it - clear on a dark wallpaper, faint on a very
+light one (the artwork is cream). **The opening** is the supplied animation video (`res/raw/opentv_intro.mp4`, about 4 s) played full screen **with its sound**, once at every start of the app
+(not when you return to it), with no controls, no text and no still icon (`ui/IntroScreen.kt`; Android 12+ draws its own start screen, which is made a plain
+dark colour with a see-through icon in `values-v31/themes.xml`). The update check runs behind it exactly as before: if it is still running when the video
+ends, the last picture stays until it is done, and a waiting update screen comes right after the video (`IntroGate.kt`). The video does not take audio
+focus (music keeps playing), pauses if the app is left meanwhile, and if it cannot be played the app simply goes on. The opening is always dark, in the light
+theme too. The OpenTV image is still the default channel logo (`drawable-nodpi/default_logo.png`, see Offline logos).
 
 **Themes** – a Light and a Dark theme. The sun/moon button at the top right of the browse screens switches them; the first launch follows
 the phone's setting and the choice is remembered afterwards. Text colours come from the theme, so dark text sits on light backgrounds and light text on dark ones.

@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.opentv.app.BuildConfig
 import com.opentv.app.data.Channel
 import com.opentv.app.data.Prefs
+import com.opentv.app.player.DataUsage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,12 +97,19 @@ class RecordingManager(context: Context) {
         /** The same in short, for the small "REC" pill. */
         var serverPhase by mutableStateOf<ServerPhase?>(null); internal set
 
+        /** For a server recording: how much of it is already on this phone (it is fetched while the server records). */
+        var phoneBytes by mutableLongStateOf(0L); internal set
+
         /** Stop was pressed: what was recorded is being saved. */
         var stopping by mutableStateOf(false); internal set
 
         /** The second line of the notification and the recording lists: server news, paused / break, time to stop. */
         fun statusNote(): String? =
-            listOfNotNull(serverStatus, RecordPlanForm.liveNote(plan, paused, skipping, timelineMs)).joinToString(" · ").ifEmpty { null }
+            listOfNotNull(
+                serverStatus,
+                if (mode == RecordMode.SERVER && phoneBytes > 0L) "On your phone: ${DataUsage.format(phoneBytes)}" else null,
+                RecordPlanForm.liveNote(plan, paused, skipping, timelineMs),
+            ).joinToString(" · ").ifEmpty { null }
     }
 
     /** The recordings running right now (empty = nothing is being recorded), oldest first. */
@@ -292,6 +300,8 @@ class RecordingManager(context: Context) {
     /** Reads the list of recordings again (in the background). */
     fun refresh() {
         val active = sessions.mapNotNullTo(HashSet()) { it.activeId }
+        // A server recording that is being brought over is still in progress (not "cut off", not for the gallery yet).
+        snapshot().filter { !it.dead }.mapNotNullTo(active) { it.recId }
         scope.launch {
             val all = withContext(Dispatchers.IO) { store.list(active) }
             // A recording that is still being downloaded from the server is shown with the server jobs, not here.
@@ -547,7 +557,7 @@ class RecordingManager(context: Context) {
                 }
 
                 override fun onUpdate(phase: ServerPhase, job: ServerJob?, awayLeftMs: Long?) {
-                    val text = statusText(phase, awayLeftMs)
+                    val text = statusText(phase, awayLeftMs, job?.awayIgnored == true)
                     main.post {
                         s.live.serverStatus = text
                         s.live.serverPhase = phase
@@ -561,6 +571,7 @@ class RecordingManager(context: Context) {
                 }
             },
             { s.pausedWanted },
+            serverTail(api, s),
         )
         val name = when (quality) {
             RecordQuality.SAME_AS_PLAYING -> "SAME"
@@ -574,12 +585,50 @@ class RecordingManager(context: Context) {
         }
     }
 
-    private fun statusText(phase: ServerPhase, awayLeftMs: Long?): String = when (phase) {
+    /**
+     * Brings what the server has recorded so far to the phone, round by round, while the server records
+     * (see [ServerTail]); the recording on the phone is the one named by the job's [PendingJob.recId].
+     */
+    private fun serverTail(api: ServerApi, s: Session): LiveFetch {
+        var latest = 0L
+        var lastPost = 0L
+        val tail = ServerTail(
+            api,
+            store,
+            { hasInternet() },
+            onChange = { p -> changePending { list -> list.map { if (it.id == p.id) p else it } } },
+            onProgress = { onPhone, _ ->
+                latest = onPhone
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPost >= PROGRESS_EVERY_MS) {
+                    lastPost = now
+                    main.post { s.live.phoneBytes = onPhone }
+                }
+            },
+        )
+        return LiveFetch { job, cancelled ->
+            val p = snapshot().firstOrNull { it.id == job.id }
+            if (p == null) {
+                false
+            } else {
+                val more = tail.step(p, job, cancelled).more
+                val last = latest
+                main.post { s.live.phoneBytes = last } // the throttle may have skipped the final value of this round
+                more
+            }
+        }
+    }
+
+    private fun statusText(phase: ServerPhase, awayLeftMs: Long?, stopTimeRules: Boolean): String = when (phase) {
         ServerPhase.STARTING -> "Starting the server (a sleeping server needs about a minute)"
         ServerPhase.RECORDING -> "Recording on the server"
         ServerPhase.OFFLINE ->
             "Phone offline: the server keeps recording" +
-                (awayLeftMs?.let { " (it stops in ${RecordingFormat.duration(it)} if you stay offline)" } ?: "")
+                when {
+                    stopTimeRules -> " until the stop time you set"
+                    awayLeftMs != null -> " (it stops in ${RecordingFormat.duration(awayLeftMs)} if you stay offline)"
+                    else -> ""
+                }
         ServerPhase.UNREACHABLE -> "The server is not answering, trying again"
     }
 
@@ -605,8 +654,20 @@ class RecordingManager(context: Context) {
                 message = result.message ?: ServerWorker.TIMER_UNSUPPORTED_TEXT
             }
             LiveResult.How.LOST -> {
-                if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = LOST_TEXT) else it } }
-                message = "The server lost this recording. A free server forgets everything when it restarts, so nothing was saved"
+                val pending = sj?.let { j -> snapshot().firstOrNull { it.id == j.id } }
+                if (pending?.recId != null) {
+                    // Part of it is already on the phone (fetched while the server recorded): keep that as a recording.
+                    changePending { list -> list.filter { it.id != pending.id } }
+                    message = "The server lost this recording. A free server forgets everything when it restarts"
+                    scope.launch {
+                        val kept = withContext(Dispatchers.IO) { ServerSync.salvage(store, pending) }
+                        postNotice(if (kept != null) ServerSync.lostButKept(kept, name) else "Nothing of $name was saved")
+                        refresh()
+                    }
+                } else {
+                    if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = LOST_TEXT) else it } }
+                    message = "The server lost this recording. A free server forgets everything when it restarts, so nothing was saved"
+                }
             }
             LiveResult.How.STOP_PENDING -> {
                 if (sj != null) {
@@ -630,7 +691,7 @@ class RecordingManager(context: Context) {
         }
         // The service stays alive while the file is brought over: show that before the recording is cleared.
         if (download && sj != null) {
-            downloading = DownloadInfo(sj.id, name, 0L, sj.bytes)
+            downloading = DownloadInfo(sj.id, name, minOf(s.live.phoneBytes, sj.bytes), sj.bytes)
             downloadAwake.acquire(DOWNLOAD_WAKE_MS)
         }
         cleanUpAfterRecording(s, message, notify, name)

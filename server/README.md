@@ -3,8 +3,10 @@
 A tiny recording service for the OpenTV Android app. The phone starts a job with a live stream address
 (HLS `.m3u8` or a direct `.ts`); the server records it with `ffmpeg -c copy` (no re-encode) into one
 MPEG-TS file. While the phone is online it sends a heartbeat (`GET /jobs/{id}`); if the phone goes
-offline the server keeps recording and stops by itself after 30 minutes without a heartbeat, keeping the
-file. Later the phone downloads the file (HTTP Range resume) and deletes the job.
+offline the server keeps recording; a job **without a stop time** stops by itself after 30 minutes without a
+heartbeat (keeping the file), a job **with a stop time** is never given up on because the phone is away: it ends exactly
+at that time. The phone downloads the file (HTTP Range resume) *while it is still being recorded*, whenever it is
+online, and deletes the job at the end.
 
 Python 3.11+ standard library only (no pip packages) plus `ffmpeg`/`ffprobe` on `PATH`.
 Files: `server.py`, `Dockerfile`, `.dockerignore`, `keepalive.gs`, `tests/test_server.py`;
@@ -17,7 +19,7 @@ the Render Blueprint is `../render.yaml` (repo root).
 | `ACCESS_CODE` | none, **required** | Shared secret, at least 16 characters. The server refuses to start without it. Clients send `Authorization: Bearer <ACCESS_CODE>`. Never commit it. |
 | `PORT` | `10000` | Listen port (Render sets it). Binds `0.0.0.0`. |
 | `DATA_DIR` | `/tmp/opentv-recordings` | One sub-directory per job (`job.json`, `rec.ts`). |
-| `AWAY_LIMIT_SECONDS` | `1800` | Stop with `PHONE_AWAY` after this long without a heartbeat. |
+| `AWAY_LIMIT_SECONDS` | `1800` | Stop with `PHONE_AWAY` after this long without a heartbeat (only jobs without a stop time, see `stopAfterMs`). |
 | `MAX_JOB_SECONDS` | `21600` | Hard limit per recording (`TIME_LIMIT`). |
 | `MIN_FREE_MB` | `300` | Below this free disk: new jobs get `507 disk_full`, running jobs stop with `DISK_FULL`. |
 | `RETENTION_HOURS` | `72` | Finished jobs older than this are deleted (at most 30 jobs are kept). |
@@ -92,7 +94,7 @@ entry when present).
 | `GET /jobs/{id}` | job JSON; **this is the heartbeat**; `404 not_found` |
 | `POST /jobs/{id}/stop` `{"keepMs":int\|null}` | stops (SIGINT to ffmpeg, waits up to 30 s), optionally trims to the first `keepMs` ms; returns the job (`done`/`USER`); idempotent; counts as heartbeat |
 | `POST /jobs/{id}/pause`, `POST /jobs/{id}/resume` (body `{}`) | while paused nothing is written (the stop time keeps counting); idempotent; returns the job; counts as heartbeat; `404 not_found` |
-| `GET`/`HEAD /jobs/{id}/file` | `200`/`206` (single `Range`), `416`, `409 still_recording`, `404`; `video/mp2t`, 64 KB chunks |
+| `GET`/`HEAD /jobs/{id}/file` | `200`/`206` (single `Range`), `416`, `404`; `video/mp2t`, 64 KB chunks. **Also while the job is still recording**: it serves the bytes written so far (`416` while there are none yet); fetching counts as a heartbeat |
 | `DELETE /jobs/{id}` | `204` (stops if running, removes files); `404` if unknown |
 
 Job states: `starting` (until the first bytes), `recording`, `done` (a file with bytes > 0 exists; `reason` says
@@ -106,6 +108,12 @@ Behaviour worth knowing:
 * `POST .../stop` can block for up to 30 s (ffmpeg shutdown) plus the trim time (stream copy, so seconds for
   hundreds of MB, slower on the free 0.1 CPU). Give clients a read timeout of 2 minutes or more for it.
   `keepMs` must be a positive integer or `null`; stopping a job that has no bytes yet gives `failed`/`NO_DATA`.
+* Away rule: a job without a stop time ends with `PHONE_AWAY` after `AWAY_LIMIT_SECONDS` without a heartbeat. A job with
+  `stopAfterMs` never does: the job JSON then has `awayLimitMs: 0` and `awayLeftMs: null`, and it ends at its stop time
+  (`TIMER`) whether the phone is online or not.
+* Growing file: while the job records, `rec.ts` only grows, so the phone can keep a copy by asking for the bytes it does
+  not have yet (`Range: bytes=<what it has>-`). When the server rewrites the file (a trim after Stop with `keepMs`, or the
+  late trim below) the job's `fileRev` goes up by one; a client whose copy has another `fileRev` starts again from 0.
 * Late stop: if the phone pressed Stop while offline and only gets through after the server already gave up
   (`done`/`PHONE_AWAY`), a `stop` with `keepMs` shorter than the recording trims the file once to that length and
   the job becomes `USER`. A `stop` without `keepMs` leaves a `PHONE_AWAY` job as it is.

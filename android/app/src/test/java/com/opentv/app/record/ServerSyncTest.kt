@@ -201,6 +201,40 @@ class ServerSyncTest {
         assertTrue(api.calls.isEmpty())
     }
 
+    /** A recording that the phone has already fetched part of (while the server was still recording). */
+    private fun partOnThePhone(bytes: Int, durationMs: Long): PendingJob {
+        val rec = store.create(pending.channelId, pending.countryCode, pending.name, pending.logo, "ts", pending.startedAtMs)
+        store.open(rec, append = false).use { it.write(data, 0, bytes) }
+        store.update(rec, durationMs, bytes.toLong())
+        return pending.copy(recId = rec.id)
+    }
+
+    @Test
+    fun aServerThatForgotTheJobDoesNotTakeWhatWasAlreadyFetchedAway() {
+        val api = FileServer(data)
+        api.getError = ServerException(404, "not_found", null)
+        val p = partOnThePhone(4_000, 40_000L)
+        val r = sync(api).advance(p)
+        assertNull("nothing is left to do for this job", r.job)
+        assertTrue(r.notice!!.contains("was already on your phone was kept"))
+        val kept = store.list().single()
+        assertEquals(RecordingState.DONE, kept.state)
+        assertEquals(4_000L, kept.bytes)
+        assertEquals(40_000L, kept.durationMs)
+        assertEquals(StopReason.ERROR.name, kept.reason)
+        assertArrayEquals(data.copyOf(4_000), File(URI(kept.location)).readBytes())
+    }
+
+    @Test
+    fun aForgottenJobWhoseFetchedPartIsEmptyIsStillDead() {
+        val api = FileServer(data)
+        api.getError = ServerException(404, "not_found", null)
+        val p = partOnThePhone(0, 0L)
+        val r = sync(api).advance(p)
+        assertTrue(r.job!!.dead)
+        assertTrue("an empty part is not kept", store.list().isEmpty())
+    }
+
     @Test
     fun troubleReachingTheServerIsOnlyWaiting() {
         val api = FileServer(data)
@@ -289,7 +323,7 @@ class ServerSyncTest {
     fun pendingJobsSurviveTheSavedFile() {
         val jobs = listOf(
             pending,
-            PendingJob("j2", "atn.bd", "BD", "এটিএন বাংলা \"লাইভ\"", "", 5L, true, 61_000L, "rec-2", "Waiting", true),
+            PendingJob("j2", "atn.bd", "BD", "এটিএন বাংলা \"লাইভ\"", "", 5L, true, 61_000L, "rec-2", "Waiting", true, 3L),
         )
         assertEquals(jobs, PendingJobs.decode(PendingJobs.encode(jobs)))
         assertTrue(PendingJobs.decode(null).isEmpty())

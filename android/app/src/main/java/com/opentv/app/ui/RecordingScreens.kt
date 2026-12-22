@@ -162,6 +162,7 @@ fun RecordingsScreen(vm: MainViewModel) {
                         livePhase = live?.serverPhase,
                         liveDuration = live?.durationMs ?: 0L,
                         liveBytes = live?.bytes ?: 0L,
+                        livePhoneBytes = live?.phoneBytes ?: 0L,
                         liveTimer = live?.let { RecordPlanForm.liveNote(it.plan, it.paused, it.skipping, it.timelineMs) },
                         livePaused = live?.paused ?: false,
                         livePausable = live != null && live.pausable && !live.stopping,
@@ -245,6 +246,7 @@ private fun ServerJobRow(
     livePhase: ServerPhase?,
     liveDuration: Long,
     liveBytes: Long,
+    livePhoneBytes: Long,
     liveTimer: String?,
     livePaused: Boolean,
     livePausable: Boolean,
@@ -284,6 +286,15 @@ private fun ServerJobRow(
                     )
                     if (livePhase != null && livePhase != ServerPhase.RECORDING && liveStatus != null) {
                         Text(liveStatus, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 3)
+                    }
+                    if (livePhoneBytes > 0L) {
+                        // The file is brought to the phone while the server records; only the last moments wait for the end.
+                        Text(
+                            "On your phone: ${DataUsage.format(livePhoneBytes)} of ${DataUsage.format(liveBytes)}",
+                            color = cs.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                        )
                     }
                     if (liveTimer != null) {
                         Text(liveTimer, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)

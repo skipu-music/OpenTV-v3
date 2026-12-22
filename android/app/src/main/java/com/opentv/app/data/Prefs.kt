@@ -63,6 +63,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_FLOAT_Y, -1)
         set(value) = sp.edit().putInt(K_FLOAT_Y, value).apply()
 
+    /** How wide the small window was left (pixels; 0 = never resized, it starts at its normal size). */
+    var floatW: Int
+        get() = sp.getInt(K_FLOAT_W, 0)
+        set(value) = sp.edit().putInt(K_FLOAT_W, value).apply()
+
     /** Quality of recordings: 0 = same as the picture on screen, 1 = best available, 2 = data saver (max 480p). */
     var recordQuality: Int
         get() = sp.getInt(K_REC_QUALITY, 0).coerceIn(0, 2)
@@ -206,6 +211,7 @@ class Prefs(context: Context) {
         private const val K_ASKED_FLOATING = "asked_floating"
         private const val K_FLOAT_X = "floating_x"
         private const val K_FLOAT_Y = "floating_y"
+        private const val K_FLOAT_W = "floating_w"
         private const val K_CLAP_SENS = "clap_sensitivity"
         private const val K_CUSHION = "buffer_cushion_sec"
         private const val K_STATS_AT = "stats_reported_at"

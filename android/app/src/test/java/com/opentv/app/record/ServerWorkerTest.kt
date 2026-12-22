@@ -17,7 +17,14 @@ fun fakeJob(
     durationMs: Long = 0L,
     bytes: Long = 0L,
     awayLeftMs: Long? = 30 * 60_000L,
-) = ServerJob(id, state, reason, detail, durationMs, bytes, 30 * 60_000L, if (state == ServerJob.DONE || state == ServerJob.FAILED) null else awayLeftMs, "ts")
+    stopAfterMs: Long? = null,
+    awayLimitMs: Long = 30 * 60_000L,
+    fileRev: Long = 0L,
+) = ServerJob(
+    id, state, reason, detail, durationMs, bytes, awayLimitMs,
+    if (state == ServerJob.DONE || state == ServerJob.FAILED) null else awayLeftMs, "ts",
+    stopAfterMs = stopAfterMs, fileRev = fileRev,
+)
 
 /** A scripted server: every call goes to a lambda the test can change. */
 class FakeApi : ServerApi {
@@ -77,6 +84,7 @@ class ServerWorkerTest {
         var wallStart = 1_000_000_000L
         var wantPaused: () -> Boolean = { false }
         var pauseUnsupported = 0
+        var tail: LiveFetch? = null
 
         fun worker() = ServerWorker(
             api, clock, { wallStart + clock.t }, { online() }, { clock.t >= cancelAt },
@@ -93,6 +101,7 @@ class ServerWorkerTest {
                 }
             },
             { wantPaused() },
+            tail,
         )
     }
 
@@ -131,6 +140,80 @@ class ServerWorkerTest {
         assertTrue("countdown runs from about 30 minutes", lefts.first() in 25 * 60_000L..30 * 60_000L)
         assertTrue("and down to about 20 minutes after 10 offline minutes", lefts.last() in 18 * 60_000L..21 * 60_000L)
         assertEquals("it is back to normal when the internet returns", ServerPhase.RECORDING, s.seen.phases.last())
+    }
+
+    @Test
+    fun withAStopTimeTheServerDoesNotGiveUpOnAnAbsentPhoneAndNoCountdownIsShown() {
+        val api = FakeApi()
+        val s = Setup(api)
+        val stopTime = 3_600_000L
+        api.onCreate = { fakeJob(stopAfterMs = stopTime, awayLimitMs = 0L, awayLeftMs = null) }
+        // offline from minute 1 to minute 45: well past the 30 minutes that applied before a stop time was set
+        s.online = { s.clock.t !in 60_000L until 45 * 60_000L }
+        api.onGet = { _ ->
+            if (!s.online()) throw IOException("offline") else fakeJob(stopAfterMs = stopTime, awayLimitMs = 0L, awayLeftMs = null)
+        }
+        s.cancelAt = 50 * 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        val offline = s.seen.awayLeft.indices.filter { s.seen.phases[it] == ServerPhase.OFFLINE }
+        assertTrue("it noticed being offline", offline.size > 10)
+        assertTrue("no countdown: the stop time rules", offline.all { s.seen.awayLeft[it] == null })
+        assertEquals("it is back to normal when the internet returns", ServerPhase.RECORDING, s.seen.phases.last())
+    }
+
+    @Test
+    fun theFileIsFetchedOnEveryRoundWhileTheServerRecordsAndTheViewerStopsItOnTime() {
+        val api = FakeApi()
+        val s = Setup(api)
+        val seenAt = ArrayList<Long>()
+        val states = ArrayList<String>()
+        s.tail = LiveFetch { job, _ ->
+            seenAt += s.clock.t
+            states += job.state
+            false
+        }
+        api.onGet = { n -> fakeJob(bytes = 1_000L * n) }
+        s.cancelAt = 60_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertTrue("about every 5 seconds, not every 15 (${seenAt.size} rounds)", seenAt.size in 10..13)
+        assertTrue(states.all { it == ServerJob.RECORDING })
+        assertTrue("the sign of life (get) comes before every fetch", api.getCount >= seenAt.size)
+    }
+
+    @Test
+    fun whenMoreIsWaitingTheNextRoundStartsAtOnce() {
+        val api = FakeApi()
+        val s = Setup(api)
+        val seenAt = ArrayList<Long>()
+        var left = 3
+        s.tail = LiveFetch { _, _ ->
+            seenAt += s.clock.t
+            left-- > 0
+        }
+        s.cancelAt = 30_000L
+        s.worker().run(request, s.wallStart)
+        assertTrue("three rounds that found more behind them, then the fourth, all at the same moment", seenAt.size >= 5)
+        assertEquals(seenAt[0], seenAt[1])
+        assertEquals(seenAt[0], seenAt[2])
+        assertEquals(seenAt[0], seenAt[3])
+        assertEquals("then it waits again", ServerWorker.TAIL_BEAT_MS, seenAt[4] - seenAt[3])
+    }
+
+    @Test
+    fun aFetchThatBreaksDoesNotEndTheRecording() {
+        val api = FakeApi()
+        val s = Setup(api)
+        var calls = 0
+        s.tail = LiveFetch { _, _ ->
+            calls++
+            throw IllegalStateException("disk exploded")
+        }
+        s.cancelAt = 30_000L
+        val r = s.worker().run(request, s.wallStart)
+        assertEquals(LiveResult.How.STOPPED, r.how)
+        assertTrue(calls >= 3)
     }
 
     @Test

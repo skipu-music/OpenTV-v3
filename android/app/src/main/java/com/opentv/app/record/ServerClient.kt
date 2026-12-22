@@ -41,8 +41,19 @@ class ServerJob(
     val paused: Boolean = false,
     /** The recording is inside one of its breaks right now: nothing is being kept. */
     val onBreak: Boolean = false,
+    /**
+     * Grows when the server rewrote the file (it cut the recording back): what was fetched before no longer matches
+     * and has to be fetched again from the start.
+     */
+    val fileRev: Long = 0L,
 ) {
     val isFinished: Boolean get() = state == DONE || state == FAILED
+
+    /**
+     * True when the server does not stop this recording because the phone is away: the viewer set a stop time, so it
+     * ends exactly then, online or offline. (Without a stop time it stops 30 minutes after the phone went away.)
+     */
+    val awayIgnored: Boolean get() = (stopAfterMs ?: 0L) > 0L || awayLimitMs <= 0L
 
     companion object {
         const val STARTING = "starting"
@@ -66,6 +77,7 @@ class ServerJob(
                 elapsedMs = m.jsonLong("elapsedMs") ?: 0L,
                 paused = m.jsonBool("paused") ?: false,
                 onBreak = m.jsonBool("onBreak") ?: false,
+                fileRev = m.jsonLong("fileRev") ?: 0L,
             )
         }
 

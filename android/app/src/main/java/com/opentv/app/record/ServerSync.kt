@@ -25,6 +25,8 @@ data class PendingJob(
     val status: String? = null,
     /** Nothing more can be done automatically (lost, failed); the viewer removes it. */
     val dead: Boolean = false,
+    /** [ServerJob.fileRev] of the server file that the part already on the phone came from. */
+    val rev: Long = 0L,
 )
 
 object PendingJobs {
@@ -42,6 +44,7 @@ object PendingJobs {
                 "recId" to it.recId,
                 "status" to it.status,
                 "dead" to it.dead,
+                "rev" to it.rev,
             )
         },
     )
@@ -68,6 +71,7 @@ object PendingJobs {
                 recId = m.jsonString("recId"),
                 status = m.jsonString("status"),
                 dead = m.jsonBool("dead") ?: false,
+                rev = m.jsonLong("rev") ?: 0L,
             )
         }
     }
@@ -110,7 +114,12 @@ class ServerSync(
             api.get(p.id)
         } catch (e: ServerException) {
             return if (e.status == 404) {
-                SyncResult(p.copy(dead = true, status = "The server no longer has this recording (a free server forgets everything when it restarts)"))
+                val kept = salvage(store, p)
+                if (kept != null) {
+                    SyncResult(null, notice = lostButKept(kept, p.name))
+                } else {
+                    SyncResult(p.copy(dead = true, status = "The server no longer has this recording (a free server forgets everything when it restarts)"))
+                }
             } else {
                 SyncResult(p.copy(status = ServerMessages.forError(e)))
             }
@@ -135,6 +144,8 @@ class ServerSync(
 
         if (sj.state == ServerJob.FAILED || sj.bytes <= 0L) {
             deleteQuietly(p.id)
+            val kept = salvage(store, p)
+            if (kept != null) return SyncResult(null, notice = lostButKept(kept, p.name))
             return SyncResult(p.copy(dead = true, status = sj.detail ?: "The server could not record this channel"))
         }
         return download(p, sj)
@@ -143,13 +154,18 @@ class ServerSync(
     private fun download(start: PendingJob, sj: ServerJob): SyncResult {
         var p = start
         var rec = p.recId?.let { store.get(it, activeId = it) }
+        if (rec != null && p.rev != sj.fileRev) {
+            // The server rewrote the file (cut it back) since that part was fetched: it no longer matches. Start again.
+            store.delete(rec.id)
+            rec = null
+        }
         if (rec == null) {
             rec = try {
                 store.create(p.channelId, p.countryCode, p.name, p.logo, sj.extension, p.startedAtMs)
             } catch (e: IOException) {
                 return SyncResult(p.copy(status = "Could not create the file on the phone: ${e.message}"))
             }
-            p = p.copy(recId = rec.id)
+            p = p.copy(recId = rec.id, rev = sj.fileRev)
             listener.onChange(p)
         }
         var offset = store.size(rec)
@@ -183,6 +199,21 @@ class ServerSync(
 
     companion object {
         private const val MIN_FREE_BYTES = 100L * 1024 * 1024
+
+        /**
+         * The server lost the job for good (it restarted, or never had video). What the phone already fetched while the
+         * server was recording is a real recording, a valid MPEG-TS from its start: keep it as a normal, finished
+         * recording ("Stopped because of an error"). Returns it, or null when nothing was fetched (then the part is removed).
+         */
+        fun salvage(store: RecordingStore, p: PendingJob): Recording? {
+            val id = p.recId ?: return null
+            val rec = store.get(id, activeId = id) ?: return null
+            val bytes = store.size(rec)
+            return store.finish(rec, rec.durationMs, bytes, StopReason.ERROR) // removes it when nothing is in it
+        }
+
+        fun lostButKept(rec: Recording, name: String): String =
+            "The server lost the rest of $name. The ${RecordingFormat.duration(rec.durationMs)} that was already on your phone was kept (Movies/OpenTV)"
 
         /** The server's reasons are a little different from the phone's. */
         fun reasonOf(reason: String?): StopReason = when (reason) {

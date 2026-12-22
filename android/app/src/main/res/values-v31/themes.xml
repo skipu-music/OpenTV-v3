@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and newer draw their own start screen with the app icon in it. Here it is a plain dark screen with a
+         see-through icon, so the only picture the viewer meets at the opening is the OpenTV video. -->
+    <style name="Theme.OpenTV" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/intro_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@color/intro_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
+    </style>
+</resources>

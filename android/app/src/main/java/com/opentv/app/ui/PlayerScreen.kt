@@ -1301,11 +1301,13 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
         SwitchRow("Small floating window", vm.floatingEnabled, c, glass) { vm.updateFloating(it) }
         Text(
             if (vm.floatingEnabled && !vm.overlayGranted) {
-                "When you leave this screen the channel can go on in a small window, also over other apps. " +
+                "When you leave this screen the channel can go on in a small window. " +
                     "Android first needs \"Display over other apps\" switched on for OpenTV (switch it on, then come back)."
             } else {
-                "When you leave this screen the channel goes on in a small window, also over other apps. " +
-                    "Drag it anywhere, tap it to come back, \u2715 stops the channel."
+                "When you leave this screen the channel goes on in a small window. Leave the app from the small window " +
+                    "and it plays on over other apps; leave the app from this big screen and it pauses. " +
+                    "Drag the small window anywhere, pinch it with two fingers to make it bigger or smaller, \u2039 \u203A change " +
+                    "the channel, tap it to come back, \u2715 stops the channel."
             },
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             color = c.muted,

@@ -66,10 +66,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** True while the app is on screen (between onStart and onStop); the microphone is used only then. */
     var appVisible by mutableStateOf(false); private set
 
+    /** The opening video has played to its end (or could not be played): it is not shown again until the app is started anew. */
+    var introFinished by mutableStateOf(false); private set
+
+    fun finishIntro() {
+        introFinished = true
+    }
+
     fun onAppVisibleChanged(visible: Boolean) {
         appVisible = visible
         // The viewer may have switched "Display over other apps" on (or off) in Android's settings meanwhile.
-        if (visible) overlayGranted = floating.canDraw()
+        if (visible) {
+            overlayGranted = floating.canDraw()
+            leavingForOverlayPage = false
+        }
     }
 
     // ---- the small floating window (see FloatingPlayer) -----------------------------------------------------
@@ -79,6 +89,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playback.player,
         onOpen = { openFloatingTap() },
         onClose = { playback.stop() },
+        onStep = { playback.step(it) },
     )
 
     /** The viewer's switch for the small window. */
@@ -92,6 +103,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var floatingActive by mutableStateOf(false); private set
 
     private fun somethingPlays(): Boolean = playback.channel != null || playback.recording != null
+
+    /**
+     * The small window is (or is about to be) showing what plays, so the "now playing" bar is not needed. When the
+     * small window is switched off or not allowed, that bar takes its job instead, so the viewer is never left with
+     * a channel that plays and cannot be seen or stopped.
+     */
+    val smallWindowCoversPlayback: Boolean
+        get() = floatingActive || (floatingEnabled && overlayGranted && somethingPlays() && !floatingFailed)
+
+    /** Android refused to draw the small window although the permission reads as given: the "now playing" bar stands in. */
+    var floatingFailed by mutableStateOf(false); private set
+
+    /** The app is on its way to Android's "Display over other apps" page: what plays carries on when the viewer is back. */
+    var leavingForOverlayPage = false
+
     private fun onBigPlayer(): Boolean = current is Screen.Player || current is Screen.RecordingPlayer
     private fun appBlocked(): Boolean = updater.shouldShow || updater.isChecking || updater.mustConnect
 
@@ -110,6 +136,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         overlayAsked = true
         prefs.askedFloating = true
         val context = getApplication<Application>()
+        leavingForOverlayPage = true
         try {
             context.startActivity(FloatingPlayer.permissionIntent(context))
         } catch (e: RuntimeException) {
@@ -121,6 +148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             } catch (e2: RuntimeException) {
                 // nothing to open
+                leavingForOverlayPage = false
             }
         }
     }
@@ -152,6 +180,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun floatingTitle(): String = playback.channel?.name ?: playback.recording?.channelName ?: ""
 
     private fun applyFloating(want: Boolean) {
+        if (!want) floatingFailed = false
         if (want) {
             if (floating.show(floatingTitle())) {
                 floatingActive = true
@@ -159,6 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 startFloatingService()
             } else {
                 overlayGranted = floating.canDraw()
+                floatingFailed = true
             }
         } else if (floating.isShowing) {
             floating.hide()
@@ -263,6 +293,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { floatingTitle() }
                 .distinctUntilChanged()
                 .collect { floating.updateTitle(it) }
+        }
+        // "‹ ›" on the small window: only for a live channel (a saved recording has no other channels).
+        viewModelScope.launch {
+            snapshotFlow { FloatingRules.canChangeChannel(playback.channel != null, playback.recording != null) }
+                .distinctUntilChanged()
+                .collect { floating.offerChannelChange(it) }
         }
         // A newer release (or a missing update check) blocks the whole app: whatever plays, also in the small window, stops at once.
         viewModelScope.launch {

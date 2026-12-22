@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The OpenTV icon: the TV artwork (drawable-nodpi/ic_launcher_art.png) on the green gradient. -->
+<!-- The OpenTV icon: the TV artwork (drawable-nodpi/ic_launcher_art.png) exactly as drawn, with no coloured tile behind it.
+     Android's adaptive icons always have a background layer; here it is transparent, so the phone's own wallpaper shows through. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_bg_gradient" />
+    <background android:drawable="@android:color/transparent" />
     <foreground android:drawable="@drawable/ic_launcher_art" />
 </adaptive-icon>

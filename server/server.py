@@ -565,6 +565,7 @@ class Job:
         self.run_data_t0: Optional[float] = None
         self.fail_detail: Optional[str] = None
         self.late_trim = False       # a stop with keepMs arrived after the job had ended by itself
+        self.file_rev = 0            # grows when the file is rewritten (a trim): bytes a client already fetched no longer match
         self.out = None              # open rec.ts
 
     # -- derived values -----------------------------------------------------
@@ -586,8 +587,12 @@ class Job:
             cur = int((time.monotonic() - self.run_data_t0) * 1000)
         return max(0, self.prior_ms + max(cur, 0) - self.skipped_ms)
 
+    def away_ignored(self) -> bool:
+        """A recording with a stop time of the viewer's own ends at that time, whether the phone is around or not."""
+        return self.plan.stop_after_ms > 0
+
     def away_left_ms(self) -> Optional[int]:
-        if self.state not in RUNNING:
+        if self.state not in RUNNING or self.away_ignored():
             return None
         age = (time.monotonic() - self.last_beat) * 1000
         return max(0, int(self.away_limit_ms - age))
@@ -599,8 +604,10 @@ class Job:
             "name": self.name, "channelId": self.channel_id,
             "createdAtMs": self.created_ms, "startedAtMs": self.started_ms, "endedAtMs": self.ended_ms,
             "durationMs": self.duration_ms(), "bytes": self.bytes,
-            "awayLimitMs": self.away_limit_ms, "awayLeftMs": self.away_left_ms(),
+            "awayLimitMs": 0 if self.away_ignored() else self.away_limit_ms, "awayLeftMs": self.away_left_ms(),
             "extension": "ts",
+            # grows when the file was rewritten (cut): what a client fetched before no longer matches
+            "fileRev": self.file_rev,
             # the viewer's timer: what was asked for and where the recording is on its clock
             "stopAfterMs": self.plan.stop_after_ms,
             "elapsedMs": self.timeline_ms if running else 0,
@@ -620,6 +627,7 @@ class Job:
         job.final_duration_ms = int(data.get("durationMs") or 0)
         job.prior_ms = job.final_duration_ms
         job.bytes = int(data.get("bytes") or 0)
+        job.file_rev = int(data.get("fileRev") or 0)
         return job
 
 
@@ -1102,6 +1110,7 @@ class JobManager:
                 os.replace(tmp, job.rec_path)                     # atomic swap
                 job.bytes = os.path.getsize(job.rec_path)
                 job.prior_ms = keep_ms
+                job.file_rev += 1
                 return None
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1137,7 +1146,7 @@ class JobManager:
                     self._persist(job)                            # keeps durationMs fresh for crash recovery
                 if job.stop_reason:
                     continue
-                if (now - job.last_beat) * 1000 > cfg.away_limit_ms:
+                if not job.away_ignored() and (now - job.last_beat) * 1000 > cfg.away_limit_ms:
                     self.request_stop(job, "PHONE_AWAY")
                 elif low_disk:
                     self.request_stop(job, "DISK_FULL")
@@ -1474,13 +1483,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     # -- GET/HEAD /jobs/{id}/file ----------------------------------------------------
     def _serve_file(self, job: Job, head: bool) -> None:
-        if job.state in RUNNING:
-            raise ApiError(409, "still_recording", "stop the recording first")
+        running = job.state in RUNNING
         try:
             size = os.stat(job.rec_path).st_size
         except OSError:
             size = 0
-        if job.state != "done" or size <= 0:
+        if running:
+            # A recording in progress can be fetched as far as it has got (the phone does so while it records, and
+            # carries on from where it stopped). Fetching counts as a sign of life from the phone. Nothing new
+            # (or nothing at all yet) is answered like "nothing after that byte".
+            job.last_beat = time.monotonic()
+            if size <= 0:
+                self._error(416, "range_not_satisfiable", extra={"Content-Range": "bytes */0"})
+                return
+        elif job.state != "done" or size <= 0:
             raise ApiError(404, "not_found", "this job has no file")
         rng = parse_range(self.headers.get("Range"), size)
         headers = {"Accept-Ranges": "bytes",

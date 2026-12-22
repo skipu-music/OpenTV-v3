@@ -597,7 +597,7 @@ class RecorderTests(JobTestCase):
         self.assertEqual(job["state"], "starting")
         self.assertEqual((job["name"], job["channelId"], job["extension"], job["awayLimitMs"]), ("Chan: One/é \"x\"", "ch-42", "ts", 6000))
         self.assertEqual(set(job), {"id", "state", "reason", "detail", "name", "channelId", "createdAtMs", "startedAtMs", "endedAtMs",
-                                    "durationMs", "bytes", "awayLimitMs", "awayLeftMs", "extension",
+                                    "durationMs", "bytes", "awayLimitMs", "awayLeftMs", "extension", "fileRev",
                                     "stopAfterMs", "elapsedMs", "paused", "onBreak"})
         self.assertNotIn(str(ORIGIN.port), json.dumps(job))
         jid = job["id"]
@@ -613,10 +613,9 @@ class RecorderTests(JobTestCase):
         time.sleep(2.5)
         self.assertLess(s.json("GET", "/jobs")[1]["jobs"][0]["awayLeftMs"], 4500)     # list is not a heartbeat
         self.assertGreater(self.get(jid)["awayLeftMs"], 5000)                          # GET /jobs/{id} is
-        # file is not available while recording
+        # the file can be fetched while recording, as far as it has got
         for method in ("GET", "HEAD"):
-            self.assertEqual(self.download(jid, method=method)[0], 409)
-        self.assertEqual(s.json("GET", f"/jobs/{jid}/file")[1]["error"], "still_recording")
+            self.assertEqual(self.download(jid, method=method)[0], 200)
         # stop (idempotent)
         stopped = s.json("POST", f"/jobs/{jid}/stop", {"keepMs": None})
         self.assertEqual(stopped[0], 200)
@@ -807,12 +806,14 @@ class RecorderTests(JobTestCase):
             time.sleep(0.5)
         self.assertEqual((row["state"], row["reason"]), ("done", "PHONE_AWAY"), row)
         self.assertGreater(row["durationMs"], 5000)
+        self.assertEqual(row["fileRev"], 0)
         # a stop without a length changes nothing (the phone was away: that is what the note will say)
         self.assertEqual(s.json("POST", f"/jobs/{jid}/stop", {"keepMs": None})[1]["reason"], "PHONE_AWAY")
         # a stop that the phone pressed earlier arrives late: cut back to that point
         status, cut = s.json("POST", f"/jobs/{jid}/stop", {"keepMs": 3000})
         self.assertEqual((status, cut["state"], cut["reason"]), (200, "done", "USER"), cut)
         self.assertAlmostEqual(cut["durationMs"], 3000, delta=500)
+        self.assertEqual(cut["fileRev"], 1, "the file was rewritten: what a client fetched before no longer matches")
         self.assertLess(cut["bytes"], row["bytes"])
         path = self.tmp("late.ts")
         self.save_file(jid, path)
@@ -1088,12 +1089,81 @@ class RecordPlanUnitTests(unittest.TestCase):
         self.assertEqual(short_plan.limit_ms(cfg), 21_600_000)
 
 
+class LiveFetchTests(JobTestCase):
+    """A recording can be fetched while it is still running (the phone does so, to have it already when it ends)."""
+
+    def test_a_running_recording_can_be_fetched_in_pieces(self):
+        s = self.S()
+        job = self.create("/live/v0/index.m3u8", name="live fetch")
+        jid = job["id"]
+        first = self.recording(jid, min_bytes=60_000)
+        status, headers, p1 = self.download(jid)
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(len(p1), first["bytes"])
+        self.assertEqual(headers["content-length"], str(len(p1)))
+        self.assertEqual(p1[0], 0x47, "an MPEG-TS packet starts the file")
+        # the rest, from where it stopped (the recording has grown by then)
+        self.wait(jid, lambda j: j["bytes"] > len(p1) + 20_000, 25, what="a growing file")
+        status, headers, p2 = self.download(jid, headers={"Range": f"bytes={len(p1)}-"})
+        self.assertEqual(status, 206)
+        self.assertTrue(headers["content-range"].startswith(f"bytes {len(p1)}-"), headers["content-range"])
+        self.assertGreater(len(p2), 0)
+        # asking for what is not there yet is "nothing after that byte", not an error
+        far = 10 ** 12
+        status, headers, _ = self.download(jid, headers={"Range": f"bytes={far}-"})
+        self.assertEqual(status, 416)
+        # stop: the finished file starts with exactly what was fetched on the way
+        done = s.json("POST", f"/jobs/{jid}/stop", {"keepMs": None})[1]
+        self.assertEqual((done["state"], done["reason"], done["fileRev"]), ("done", "USER", 0))
+        final = self.download(jid)[2]
+        self.assertEqual(len(final), done["bytes"])
+        self.assertEqual(final[: len(p1) + len(p2)], p1 + p2)
+
+    def test_fetching_counts_as_a_sign_of_life(self):
+        s = self.S()
+        job = self.create("/live/v0/index.m3u8", name="beats")
+        jid = job["id"]
+        self.recording(jid)
+        end = time.time() + 8.5                         # longer than AWAY_LIMIT_SECONDS=6
+        while time.time() < end:
+            self.download(jid, headers={"Range": "bytes=0-9"})          # no GET /jobs/{id} at all
+            row = [j for j in s.json("GET", "/jobs")[1]["jobs"] if j["id"] == jid][0]    # the list is not a heartbeat
+            self.assertEqual(row["state"], "recording", row)
+            time.sleep(1)
+
+    def test_nothing_to_fetch_yet(self):
+        job = self.create("/live/v0/index.m3u8", name="early")
+        # the very first moments: either nothing is there yet (416) or the first bytes are (200)
+        self.assertIn(self.download(job["id"])[0], (200, 416))
+
+
 class TimerTests(JobTestCase):
     def test_a_bad_plan_is_a_bad_request(self):
         for fields in ({"stopAfterMs": -5}, {"stopAfterMs": "soon"}, {"breaks": [{"startMs": 1}]}, {"breaks": 7}):
             status, payload = self.S().json("POST", "/jobs", dict(
                 {"url": ORIGIN.url("/live.ts"), "name": "x", "channelId": "c"}, **fields))
             self.assertEqual((status, payload["error"]), (400, "bad_request"), fields)
+
+    def test_a_stop_time_ignores_the_phone_being_away(self):
+        # MAIN's away limit is 6 s: without a stop time the job would end at that point (see the PHONE_AWAY tests)
+        job = self.create("/live.ts", stopAfterMs=13_000)
+        self.assertEqual((job["awayLimitMs"], job["awayLeftMs"]), (0, None))
+        jid = job["id"]
+        self.recording(jid)
+        deadline = time.time() + 60                     # silent: the list is not a heartbeat
+        while True:
+            row = [j for j in self.S().json("GET", "/jobs")[1]["jobs"] if j["id"] == jid][0]
+            if row["state"] != "recording":
+                break
+            self.assertLess(time.time(), deadline, "the stop time")
+            time.sleep(0.5)
+        self.assertEqual((row["state"], row["reason"]), ("done", "TIMER"), row)
+        self.assertAlmostEqual(row["durationMs"], 13_000, delta=3_000)
+        self.assertGreater(row["endedAtMs"] - row["createdAtMs"], 9_000, "it ran well past the 6 s away limit")
+
+    def test_a_job_without_a_stop_time_keeps_the_away_limit(self):
+        job = self.create("/live.ts")
+        self.assertEqual(job["awayLimitMs"], 6000)
 
     def test_the_job_reports_its_timer(self):
         job = self.create("/live.ts", stopAfterMs=600_000, breaks=[{"startMs": 120_000, "lengthMs": 60_000}])

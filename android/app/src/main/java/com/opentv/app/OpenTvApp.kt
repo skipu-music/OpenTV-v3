@@ -6,24 +6,41 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.opentv.app.ui.AdminScreen
 import com.opentv.app.ui.AppTabBar
 import com.opentv.app.ui.BrowseScreen
 import com.opentv.app.ui.ChannelListScreen
 import com.opentv.app.ui.HomeScreen
+import com.opentv.app.ui.IntroScreen
 import com.opentv.app.ui.NowPlayingBar
 import com.opentv.app.ui.PlayerScreen
 import com.opentv.app.ui.RecordingPlayerScreen
 import com.opentv.app.ui.RecordingsScreen
-import com.opentv.app.update.CheckingScreen
 import com.opentv.app.update.ConnectScreen
 import com.opentv.app.update.UpdateScreen
 
@@ -35,12 +52,15 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
 
     // A pending update blocks everything: stop any stream and show only the update screen.
     LaunchedEffect(updater.shouldShow) { if (updater.shouldShow) playback.stop() }
-    if (updater.shouldShow) {
-        UpdateScreen(updater)
+
+    // The opening: only the video (with its sound), no still icon, no text. The update check runs behind it exactly
+    // as before; when the video has ended and the check is still running, the video's last picture stays.
+    if (IntroGate.showing(vm.introFinished, updater.isChecking, updater.shouldShow)) {
+        IntroScreen(onFinished = { vm.finishIntro() })
         return
     }
-    if (updater.isChecking) {
-        CheckingScreen()
+    if (updater.shouldShow) {
+        UpdateScreen(updater)
         return
     }
     // Nothing saved from GitHub yet (new install / cleared data) and no internet: wait here until it arrives.
@@ -58,8 +78,8 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
             title = { Text("Keep watching in a small window?") },
             text = {
                 Text(
-                    "The channel can go on in a small window on top of the app's other screens, and on top of other " +
-                        "apps. For that, Android needs \"Display over other apps\" switched on for OpenTV: tap Allow, then " +
+                    "The channel can go on in a small window on top of the app's other screens, and, if you leave the " +
+                        "app while it is small, on top of other apps. For that, Android needs \"Display over other apps\" switched on for OpenTV: tap Allow, then " +
                         "switch it on on the page that opens and come back. You can turn the small window off in the " +
                         "player's settings.",
                 )
@@ -89,13 +109,38 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
             // The bottom bar (Home, Browse, Favorites, Recordings) draws under the system navigation bar itself;
             // screens without it keep clear of that bar by padding.
             val tab = NavTabs.tabOf(screen)
+
+            // Scrolling a list on (finger up) slides the bar away so the whole list shows; a small scroll back brings it again.
+            val density = LocalDensity.current
+            val hider = remember(density) { ScrollHider(hideAfterPx = with(density) { 28.dp.toPx() }, showAfterPx = with(density) { 12.dp.toPx() }) }
+            var barShown by remember { mutableStateOf(true) }
+            val scrollWatcher = remember(hider) {
+                object : NestedScrollConnection {
+                    // Finger down (any amount, even at the top of the list): the bar comes back.
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (available.y > 0f) barShown = hider.onScroll(available.y)
+                        return Offset.Zero // only watching: the list scrolls as usual
+                    }
+
+                    // Finger up: hide the bar only when the list really moved (a list that fits the screen keeps the bar).
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (consumed.y < 0f) barShown = hider.onScroll(consumed.y)
+                        return Offset.Zero
+                    }
+                }
+            }
+            LaunchedEffect(screen) {
+                hider.reset()
+                barShown = true
+            }
+
             Column(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .then(if (tab == null) Modifier.navigationBarsPadding() else Modifier),
             ) {
-                Box(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f).nestedScroll(scrollWatcher)) {
                     when (screen) {
                         Screen.Home -> HomeScreen(vm)
                         Screen.Browse -> BrowseScreen(vm)
@@ -104,7 +149,10 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                         else -> ChannelListScreen(vm, screen)
                     }
                 }
-                if (playback.hasSession) {
+                // Something plays and the small window is not there to show it (switched off, or Android does not allow
+                // it): this bar is then the way back to the player and the way to stop it. With the small window on,
+                // the space is left to the list.
+                if (playback.hasSession && !vm.smallWindowCoversPlayback) {
                     NowPlayingBar(
                         title = playback.channel?.name ?: playback.recording?.channelName ?: "Loading…",
                         label = if (playback.recording != null) "▶ REC" else "● LIVE",
@@ -113,7 +161,13 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                     )
                 }
                 if (tab != null) {
-                    AppTabBar(selected = tab, recording = vm.recorder.lives.isNotEmpty(), onSelect = { vm.selectTab(it) })
+                    AnimatedVisibility(visible = barShown, enter = expandVertically(), exit = shrinkVertically()) {
+                        AppTabBar(selected = tab, recording = vm.recorder.lives.isNotEmpty(), onSelect = { vm.selectTab(it) })
+                    }
+                    // While the bar is away the list still ends above the system's own navigation bar.
+                    AnimatedVisibility(visible = !barShown, enter = expandVertically(), exit = shrinkVertically()) {
+                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    }
                 }
             }
         }
