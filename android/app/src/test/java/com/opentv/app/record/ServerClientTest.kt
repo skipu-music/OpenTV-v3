@@ -1,7 +1,5 @@
 package com.opentv.app.record
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -13,11 +11,10 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetSocketAddress
 
 /** The HTTP client against a local server that speaks the recorder server's protocol (server/README.md). */
 class ServerClientTest {
-    private lateinit var server: HttpServer
+    private lateinit var server: LoopbackWebServer
     private lateinit var base: String
     private val file = ByteArray(5000) { (it % 251).toByte() }
     private val seen = ArrayList<String>()
@@ -27,9 +24,9 @@ class ServerClientTest {
     private var honourRange = true
     private var fileStatus = 200
 
-    private fun send(ex: HttpExchange, code: Int, text: String) = sendBytes(ex, code, text.toByteArray(Charsets.UTF_8), "application/json")
+    private fun send(ex: LoopbackExchange, code: Int, text: String) = sendBytes(ex, code, text.toByteArray(Charsets.UTF_8), "application/json")
 
-    private fun sendBytes(ex: HttpExchange, code: Int, data: ByteArray, type: String) {
+    private fun sendBytes(ex: LoopbackExchange, code: Int, data: ByteArray, type: String) {
         ex.responseHeaders.add("Content-Type", type)
         ex.sendResponseHeaders(code, if (data.isEmpty()) -1 else data.size.toLong())
         if (data.isNotEmpty()) ex.responseBody.use { it.write(data) } else ex.close()
@@ -39,9 +36,9 @@ class ServerClientTest {
 
     @Before
     fun start() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        base = "http://127.0.0.1:${server.address.port}"
-        server.createContext("/") { ex ->
+        server = LoopbackWebServer()
+        base = "http://127.0.0.1:${server.port}"
+        server.handle { ex ->
             val path = ex.requestURI.path
             seen += "${ex.requestMethod} $path"
             auth += ex.requestHeaders.getFirst("Authorization")
@@ -49,7 +46,7 @@ class ServerClientTest {
             if (body.isNotEmpty()) bodies += body
             if (ex.requestHeaders.getFirst("Authorization") != "Bearer secretcode") {
                 send(ex, 401, """{"error":"unauthorized"}""")
-                return@createContext
+                return@handle
             }
             when {
                 path == "/info" -> send(ex, 200, """{"freeBytes":123456789,"running":1,"maxRunning":2,"jobs":1}""")
@@ -91,7 +88,7 @@ class ServerClientTest {
 
     @After
     fun stop() {
-        server.stop(0)
+        server.stop()
     }
 
     private fun client(code: String = "secretcode") = ServerClient("$base/", code)
@@ -230,9 +227,9 @@ class ServerClientTest {
 
     @Test
     fun anUnreachableServerIsAnIOExceptionNotAServerError() {
-        val dead = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val port = dead.address.port
-        dead.stop(0) // nothing listens there now
+        val dead = LoopbackWebServer()
+        val port = dead.port
+        dead.stop() // nothing listens there now
         try {
             ServerClient("http://127.0.0.1:$port", "x").get("abc123")
             fail()
