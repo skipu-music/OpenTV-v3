@@ -14,12 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -82,16 +78,7 @@ fun AdminScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { if (key.isNotBlank()) load() }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Text(
-                "Install statistics",
-                Modifier.weight(1f),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = cs.onBackground,
-            )
-        }
+        ScreenHeader("Install statistics", onBack = { vm.back() })
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -9,8 +9,10 @@ plugins {
 // as versionCode, so every published release is newer than the one before. Normal/dev builds stay at 1.
 val isReleaseBuild = System.getenv("RELEASE_BUILD") == "true"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-val appVersionCode = if (isReleaseBuild) runNumber else 1
-val appVersionName = if (isReleaseBuild) "1.0.$runNumber" else "1.0.0-dev"
+// Added to the run number. The Play bundle workflow sets it, so that its versions are above those of the APK releases.
+val versionBase = System.getenv("VERSION_CODE_BASE")?.toIntOrNull() ?: 0
+val appVersionCode = if (isReleaseBuild) versionBase + runNumber else 1
+val appVersionName = if (isReleaseBuild) "1.0.$appVersionCode" else "1.0.0-dev"
 // "owner/repo" of the GitHub repository that hosts the releases. GitHub Actions sets it automatically;
 // for local builds pass -PgithubRepo=owner/repo.
 val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: (findProperty("githubRepo") as String?) ?: "OWNER/REPO"
@@ -45,12 +47,12 @@ val recorderUrl: String = run {
 
 android {
     namespace = "com.opentv.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.opentv.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("long", "APP_VERSION_CODE", "${appVersionCode}L")
@@ -60,6 +62,11 @@ android {
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/$githubRepo/releases/latest/download/update.json\"")
         // The list of channels whose streams do not work, published by .github/workflows/check-streams.yml (branch "status").
         buildConfigField("String", "STATUS_URL", "\"https://raw.githubusercontent.com/$githubRepo/status/stream-status.txt\"")
+        // The app updates itself from GitHub releases. The "play" build turns this off (Google Play does it there).
+        buildConfigField("boolean", "SELF_UPDATE", "true")
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        // Only the languages the app has text in: the libraries' dozens of other translations are left out.
+        resourceConfigurations += listOf("en", "bn")
     }
 
     // The release key must stay the same forever: Android only installs an update over an app that was
@@ -78,8 +85,28 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 removes unused code and resources: without this the whole icon library ships with the app.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+        // For Google Play: the release build without the app's own updater.
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "SELF_UPDATE", "false")
+        }
+        // The release build under another id, to try on a phone beside the installed app before publishing it.
+        create("preview") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            buildConfigField("boolean", "SELF_UPDATE", "false")
+            buildConfigField("String", "STATS_URL", "\"\"")
+            manifestPlaceholders["appLabel"] = "OpenTV Preview"
+            if (signingConfigs.findByName("release") == null) signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -98,7 +125,7 @@ android {
         abortOnError = false
     }
     packaging {
-        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        resources.excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
     }
 }
 
@@ -125,6 +152,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    // Installs the app's baseline profile (src/main/baseline-prof.txt) so that it starts and scrolls faster.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

@@ -40,6 +40,9 @@ import java.io.IOException
  * The update installs itself: as soon as a newer release is known, the APK is downloaded and handed to
  * Android's installer (see [ApkInstaller] for when Android does that without any dialog). The very first
  * time, Android asks the user once to allow installs from this app; after that, no more taps are needed.
+ *
+ * All of this is off when [BuildConfig.SELF_UPDATE] is false (the Google Play build, which Play updates, and the
+ * preview build): nothing is fetched and no update is ever shown.
  */
 class UpdateManager(
     context: Context,
@@ -50,17 +53,17 @@ class UpdateManager(
     private val installedCode = BuildConfig.APP_VERSION_CODE
 
     /** Newest release we know about: the last one seen online, so a pending update still blocks offline. */
-    var info by mutableStateOf<UpdateInfo?>(prefs.updateJson?.let { parseUpdateInfo(it) }); private set
+    var info by mutableStateOf<UpdateInfo?>(prefs.updateJson?.takeIf { BuildConfig.SELF_UPDATE }?.let { parseUpdateInfo(it) }); private set
 
     /**
      * This install has heard from GitHub at least once. A new install, or one whose data was cleared, has not:
      * it cannot know whether it is out of date, so [mustConnect] holds it back until the internet is there.
      * (An install updated from an older version already has a saved update.json, which counts.)
      */
-    var verified by mutableStateOf(prefs.updateVerified || prefs.updateJson != null); private set
+    var verified by mutableStateOf(!BuildConfig.SELF_UPDATE || prefs.updateVerified || prefs.updateJson != null); private set
 
     /** True only during the first moments of a launch while we wait for the check (max ~4 s, 7 s on a first run). */
-    var isChecking by mutableStateOf(true); private set
+    var isChecking by mutableStateOf(BuildConfig.SELF_UPDATE); private set
 
     var downloading by mutableStateOf(false); private set
     var installing by mutableStateOf(false); private set     // APK handed to Android, waiting for it to finish
@@ -98,6 +101,10 @@ class UpdateManager(
     }
 
     init {
+        if (BuildConfig.SELF_UPDATE) start()
+    }
+
+    private fun start() {
         InstallEvents.listener = ::onInstallResult
         check()
         try {
@@ -130,6 +137,7 @@ class UpdateManager(
      * [force] = the internet has just come back: ask even if the last attempt was only seconds ago.
      */
     fun check(force: Boolean = false) {
+        if (!BuildConfig.SELF_UPDATE) return
         val now = SystemClock.elapsedRealtime()
         if (fetching || !CheckSchedule.due(now, lastAttempt, lastFailed, force)) return
         lastAttempt = now

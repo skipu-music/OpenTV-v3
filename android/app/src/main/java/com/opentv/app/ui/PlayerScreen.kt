@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -75,8 +76,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -140,7 +141,11 @@ import com.opentv.app.record.RecordingManager
 import com.opentv.app.record.StartResult
 import com.opentv.app.record.ServerPhase
 import com.opentv.app.ui.theme.Accent
+import com.opentv.app.ui.theme.FavoriteGold
 import com.opentv.app.ui.theme.Glass
+import com.opentv.app.ui.theme.LiveRed
+import com.opentv.app.ui.theme.PausedAmber
+import com.opentv.app.ui.theme.PlayingGreen
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -149,11 +154,8 @@ private enum class Panel { None, Settings, Channels, Quality, Record }
 private const val CONTROLS_TIMEOUT_MS = 3500L
 private const val HUD_TIMEOUT_MS = 1300L
 
-/** Red of the record button and the "REC" dot. */
-private val RecordRed = Color(0xFFFF4D4D)
-
-/** Ring around the channel that is playing in the full-screen channel strip. */
-private val PlayingGreen = Color(0xFF3DDC84)
+/** The dark of the icon on the orange play button. */
+private val OnAccent = Color(0xFF240E00)
 private val TileWidth = 84.dp
 
 /** The full-screen panels have no background; this soft shadow keeps their text readable on any picture. */
@@ -540,7 +542,12 @@ private fun VideoStage(
         // ---- status: spinner / error ----
         if (pm.errorMessage != null) {
             Column(
-                Modifier.align(Alignment.Center).padding(16.dp),
+                Modifier
+                    .align(Alignment.Center)
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -589,7 +596,7 @@ private fun VideoStage(
                         Modifier.weight(1f).padding(horizontal = 4.dp),
                         color = Color.White,
                         fontSize = if (fullscreen) 18.sp else 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -602,7 +609,7 @@ private fun VideoStage(
                             Icon(
                                 if (fav) Icons.Filled.Star else Icons.Filled.StarBorder,
                                 if (fav) "Remove favorite" else "Add favorite",
-                                tint = if (fav) Accent else Color.White,
+                                tint = if (fav) FavoriteGold else Color.White,
                             )
                         }
                     }
@@ -631,21 +638,27 @@ private fun VideoStage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 28.dp else 20.dp),
                     ) {
-                        IconButton(onClick = { pm.step(-1); ui.poke() }, Modifier.size(side)) {
+                        IconButton(
+                            onClick = { pm.step(-1); ui.poke() },
+                            Modifier.size(side).background(Color.Black.copy(alpha = 0.38f), CircleShape),
+                        ) {
                             Icon(Icons.Filled.SkipPrevious, "Previous channel", Modifier.size(side - 18.dp), Color.White)
                         }
                         IconButton(
                             onClick = { pm.togglePlay(); ui.poke() },
-                            Modifier.size(middle).background(Color.White.copy(alpha = 0.16f), CircleShape),
+                            Modifier.size(middle).background(Accent, CircleShape),
                         ) {
                             Icon(
                                 if (pm.playWhenReady) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 if (pm.playWhenReady) "Pause" else "Play",
-                                Modifier.size(middle - 26.dp),
-                                Color.White,
+                                Modifier.size(middle - 22.dp),
+                                OnAccent,
                             )
                         }
-                        IconButton(onClick = { pm.step(1); ui.poke() }, Modifier.size(side)) {
+                        IconButton(
+                            onClick = { pm.step(1); ui.poke() },
+                            Modifier.size(side).background(Color.Black.copy(alpha = 0.38f), CircleShape),
+                        ) {
                             Icon(Icons.Filled.SkipNext, "Next channel", Modifier.size(side - 18.dp), Color.White)
                         }
                     }
@@ -669,14 +682,14 @@ private fun VideoStage(
                             if (shiftShown && !TimeShift.isLive(pm.behindLiveMs)) {
                                 Badge("GO LIVE", Color.White) { pm.goLive(); ui.poke() }
                             } else {
-                                Badge("LIVE", Accent)
+                                Badge("\u25CF LIVE", Color.White, fill = LiveRed)
                             }
                             // (the small inline picture is narrow: with GO LIVE showing, the quality badge makes way for the buttons)
                             val crowded = !fullscreen && shiftShown && !TimeShift.isLive(pm.behindLiveMs)
                             // tapping the resolution opens the quality list (it used to be in the settings)
                             val qualityLabel = if (pm.videoHeight > 0) "${pm.videoHeight}p" else if (pm.videoHeights.isNotEmpty()) "Auto" else null
                             if (qualityLabel != null && !crowded) {
-                                Badge(qualityLabel, Color.White.copy(alpha = 0.7f)) {
+                                Badge(qualityLabel, Color.White.copy(alpha = 0.9f)) {
                                     ui.panel = if (ui.panel == Panel.Quality) Panel.None else Panel.Quality
                                     ui.poke()
                                 }
@@ -766,11 +779,11 @@ private fun VideoStage(
 private fun RecordButton(active: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         if (active) {
-            Box(Modifier.size(26.dp).background(RecordRed, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(26.dp).background(LiveRed, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(17.dp), Color.White)
             }
         } else {
-            Icon(Icons.Filled.FiberManualRecord, "Record", tint = RecordRed)
+            Icon(Icons.Filled.FiberManualRecord, "Record", tint = LiveRed)
         }
     }
 }
@@ -807,7 +820,7 @@ private fun RecPillRow(live: RecordingManager.Live, showName: Boolean, onToggleP
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The dot blinks while recording; it stops (amber) while nothing is being kept: paused or on a break.
-        val dotColor = if (live.skipping || live.paused) Color(0xFFFFB300) else RecordRed.copy(alpha = dotAlpha)
+        val dotColor = if (live.skipping || live.paused) PausedAmber else LiveRed.copy(alpha = dotAlpha)
         Box(Modifier.size(8.dp).background(dotColor, CircleShape))
         val where = if (live.mode == RecordMode.SERVER) "REC server " else "REC "
         val phase = when (live.serverPhase) {
@@ -860,13 +873,13 @@ private fun DataUsageText(pm: PlaybackManager, withRate: Boolean, modifier: Modi
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
-        style = TextStyle(shadow = OverlayShadow),
+        style = LocalTextStyle.current.copy(shadow = OverlayShadow),
     )
 }
 
 @Composable
-private fun Badge(text: String, color: Color, onClick: (() -> Unit)? = null) {
-    val shape = RoundedCornerShape(6.dp)
+private fun Badge(text: String, color: Color, fill: Color = Color.White.copy(alpha = 0.16f), onClick: (() -> Unit)? = null) {
+    val shape = CircleShape
     Text(
         text,
         color = color,
@@ -875,8 +888,8 @@ private fun Badge(text: String, color: Color, onClick: (() -> Unit)? = null) {
         modifier = Modifier
             .clip(shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .background(Color.White.copy(alpha = 0.12f), shape)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(fill, shape)
+            .padding(horizontal = 10.dp, vertical = 3.dp),
     )
 }
 
@@ -1018,21 +1031,23 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
                 Text(
                     title,
                     Modifier.weight(1f),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                     color = cs.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text("${shown.size}", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                Text(
+                    "${shown.size}",
+                    Modifier.clip(CircleShape).background(cs.surfaceContainerHigh).padding(horizontal = 10.dp, vertical = 2.dp),
+                    color = cs.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
-            OutlinedTextField(
+            SearchField(
                 value = filter,
                 onValueChange = { filter = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                singleLine = true,
-                placeholder = { Text("Filter") },
-                shape = RoundedCornerShape(14.dp),
+                placeholder = "Filter",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             if (shown.isEmpty()) {
                 Text(
@@ -1260,12 +1275,12 @@ private fun MenuTile(icon: ImageVector, label: String, count: Int, onClick: () -
 // Settings (drawn on glass in full screen, on the normal theme colours when inline)
 // ------------------------------------------------------------------------------------------
 
-private class PanelColors(val text: Color, val muted: Color, val accent: Color)
+internal class PanelColors(val text: Color, val muted: Color, val accent: Color)
 
 private val GlassColors = PanelColors(Glass.Text, Glass.Muted, Glass.Accent)
 
 @Composable
-private fun themeColors(): PanelColors {
+internal fun themeColors(): PanelColors {
     val cs = MaterialTheme.colorScheme
     return PanelColors(cs.onSurface, cs.onSurfaceVariant, cs.primary)
 }
@@ -1276,15 +1291,23 @@ private fun PanelHeader(title: String, colors: PanelColors, onClose: () -> Unit)
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, Modifier.weight(1f), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = colors.text) }
     }
 }
 
 @Composable
-private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onToast: (Hud) -> Unit) {
+internal fun SettingsPanel(
+    vm: MainViewModel,
+    c: PanelColors,
+    glass: Boolean,
+    onToast: (Hud) -> Unit,
+    header: @Composable ColumnScope.() -> Unit = {},
+    footer: @Composable ColumnScope.() -> Unit = {},
+) {
     val pm = vm.playback
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+        header()
         if (pm.audioOptions.size > 1) {
             SectionTitle("Audio", c)
             OptionRow("Auto", pm.audioOptions.none { it.selected }, c) { pm.selectAudio(null) }
@@ -1375,6 +1398,7 @@ private fun SettingsPanel(vm: MainViewModel, c: PanelColors, glass: Boolean, onT
                 pm.setSleepTimer(m) { onToast(Hud("Sleep timer ended")) }
             }
         }
+        footer()
     }
 }
 
@@ -1430,18 +1454,18 @@ private fun SwitchRow(label: String, checked: Boolean, c: PanelColors, glass: Bo
 }
 
 @Composable
-private fun SectionTitle(text: String, c: PanelColors) {
+internal fun SectionTitle(text: String, c: PanelColors) {
     Text(
         text.uppercase(),
-        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        color = c.muted,
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+        color = c.accent,
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
     )
 }
 
 @Composable
-private fun OptionRow(label: String, selected: Boolean, c: PanelColors, onClick: () -> Unit) {
+internal fun OptionRow(label: String, selected: Boolean, c: PanelColors, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

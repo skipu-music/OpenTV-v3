@@ -204,6 +204,21 @@ prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `Scale
 **Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now
 re-read from the bundled data when the app starts (and right after a star is tapped), so their logos always match the lists.
 
+## Preview build, Play Store build and app size
+
+* The release APK is shrunk with R8 and resource shrinking, which removes unused code (most of the icon library).
+  `android/app/proguard-rules.pro` holds the few extra rules.
+* **Before publishing** a change, run **Actions -> "Preview build"**. It builds the same shrunk app under the id
+  `com.opentv.app.preview` ("OpenTV Preview"), so it installs beside the normal app, and attaches it to the
+  pre-release `preview`. It never updates itself and is not counted in the statistics. Installed apps ignore
+  pre-releases. Try it on a phone, then run "Publish update".
+* **Google Play:** run **Actions -> "Play Store bundle"** for the `.aab` file. This build (`play`) has no
+  self-updater and no install permission, because Play forbids both. Its version codes start at 1001.
+* The privacy policy Play asks for is `site/privacy.html` (published by the Pages workflow). Keep it in step with
+  the text in `ui/AboutScreens.kt`.
+* Google also reviews the **content**: an app that offers TV streams without the broadcasters' permission is likely
+  to be rejected.
+
 ## Publishing updates (in-app update screen)
 
 When you publish a new version, every installed copy shows a full-screen **"Update required"** notice the next time it is opened.

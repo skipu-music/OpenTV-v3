@@ -228,7 +228,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** User's theme choice; null follows the system. */
     var darkOverride by mutableStateOf<Boolean?>(prefs.darkTheme); private set
 
-    fun setDarkTheme(dark: Boolean) {
+    fun setDarkTheme(dark: Boolean?) {
         darkOverride = dark
         prefs.darkTheme = dark
     }

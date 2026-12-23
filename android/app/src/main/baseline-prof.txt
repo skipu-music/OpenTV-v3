@@ -1,0 +1,4 @@
+# Baseline profile: the app's own code is compiled ahead of time when it is installed, for a faster start and
+# smoother scrolling. (The Compose and Media3 libraries bring their own profiles.)
+HSPLcom/opentv/app/**->**(**)**
+Lcom/opentv/app/**;

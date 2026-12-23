@@ -19,6 +19,15 @@ sealed interface Screen {
 
     /** Full-screen player for one saved recording (nothing but the picture and its controls). */
     data object RecordingPlayer : Screen
+
+    /** App settings, reached from the gear at the top of the main screens. */
+    data object Settings : Screen
+
+    /** What the app collects and why (also published on the web for the Play Store). */
+    data object Privacy : Screen
+
+    /** The licences of the parts the app is built from. */
+    data object Licenses : Screen
 }
 
 /** The four tabs of the bottom bar. */
@@ -44,7 +53,7 @@ object NavTabs {
         Screen.Browse, is Screen.Country, is Screen.Genre -> Tab.BROWSE
         Screen.Favorites -> Tab.FAVORITES
         Screen.Recordings -> Tab.RECORDINGS
-        Screen.Player, Screen.RecordingPlayer, Screen.Admin -> null
+        Screen.Player, Screen.RecordingPlayer, Screen.Admin, Screen.Settings, Screen.Privacy, Screen.Licenses -> null
     }
 
     /** The back stack after tapping [tab]: Home first, so Back from a tab goes Home. */

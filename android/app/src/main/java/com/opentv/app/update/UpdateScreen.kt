@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.BuildConfig
+import com.opentv.app.ui.DefaultLogo
+import com.opentv.app.ui.cardStyle
 
 /**
  * Shown when this install has never got the update information from GitHub (first start, or the app's data
@@ -44,11 +46,16 @@ fun ConnectScreen(updater: UpdateManager) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("OpenTV", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = cs.primary)
-            Spacer(Modifier.height(24.dp))
+            DefaultLogo(Modifier.size(128.dp))
+            Spacer(Modifier.height(20.dp))
             CircularProgressIndicator(Modifier.size(32.dp))
             Spacer(Modifier.height(16.dp))
-            Text("Internet connection needed", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
+            Text(
+                "Internet connection needed",
+                style = MaterialTheme.typography.headlineSmall,
+                color = cs.onBackground,
+                textAlign = TextAlign.Center,
+            )
             Spacer(Modifier.height(8.dp))
             Text(
                 "OpenTV has to check once for its latest version before it can start. " +
@@ -86,13 +93,13 @@ fun UpdateScreen(updater: UpdateManager) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(72.dp), tint = cs.primary)
+            DefaultLogo(Modifier.size(128.dp))
             Spacer(Modifier.height(16.dp))
             Text(
                 "Update required",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.headlineMedium,
                 color = cs.onBackground,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -104,10 +111,15 @@ fun UpdateScreen(updater: UpdateManager) {
 
             if (info.notes.isNotBlank()) {
                 Spacer(Modifier.height(16.dp))
-                Text("What's new", fontWeight = FontWeight.SemiBold, color = cs.onBackground)
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
-                    Text(info.notes, color = cs.onSurface, textAlign = TextAlign.Center)
+                Column(
+                    Modifier.fillMaxWidth().cardStyle().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("What's new", style = MaterialTheme.typography.titleSmall, color = cs.primary)
+                    Spacer(Modifier.height(4.dp))
+                    Box(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                        Text(info.notes, color = cs.onSurface, textAlign = TextAlign.Center)
+                    }
                 }
             }
 
@@ -146,9 +158,10 @@ fun UpdateScreen(updater: UpdateManager) {
             Button(
                 onClick = { updater.install() },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(54.dp),
             ) {
-                Text(buttonLabel, fontSize = 16.sp)
+                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
+                Text(buttonLabel, Modifier.padding(start = 8.dp), fontSize = 16.sp)
             }
         }
     }

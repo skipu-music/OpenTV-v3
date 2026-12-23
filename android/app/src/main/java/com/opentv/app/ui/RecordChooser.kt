@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +18,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
@@ -103,6 +107,8 @@ fun RecordChooserPanel(
             error = error,
         )
         ChoiceRow(
+            icon = Icons.Filled.PhoneAndroid,
+            accent = accent,
             title = "On this phone",
             detail = if (phoneOk) {
                 "Needs internet the whole time. Saved in the Movies/OpenTV folder of your phone."
@@ -115,6 +121,8 @@ fun RecordChooserPanel(
             onClick = { onChoose(RecordMode.LOCAL, plan) },
         )
         ChoiceRow(
+            icon = Icons.Filled.Cloud,
+            accent = accent,
             title = "On the server",
             detail = when {
                 !recorder.serverConfigured -> "Not set up in this app yet."
@@ -176,16 +184,35 @@ fun RecordChooserPanel(
 }
 
 @Composable
-private fun ChoiceRow(title: String, detail: String, enabled: Boolean, text: Color, muted: Color, onClick: () -> Unit) {
-    Column(
+private fun ChoiceRow(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    text: Color,
+    muted: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    // Only a thin outline, no fill: in full screen the picture stays visible behind the choices.
+    Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
             .alpha(if (enabled) 1f else 0.5f)
+            .clip(shape)
+            .border(1.dp, muted.copy(alpha = 0.35f), shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = text, fontWeight = FontWeight.SemiBold)
-        Text(detail, color = muted, fontSize = 12.sp)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = accent)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = text, fontWeight = FontWeight.Bold)
+            Text(detail, color = muted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
     }
 }
 

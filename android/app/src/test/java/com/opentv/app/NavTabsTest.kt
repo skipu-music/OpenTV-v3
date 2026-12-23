@@ -23,6 +23,9 @@ class NavTabsTest {
         assertNull(NavTabs.tabOf(Screen.Player))
         assertNull(NavTabs.tabOf(Screen.RecordingPlayer))
         assertNull(NavTabs.tabOf(Screen.Admin))
+        assertNull(NavTabs.tabOf(Screen.Settings))
+        assertNull(NavTabs.tabOf(Screen.Privacy))
+        assertNull(NavTabs.tabOf(Screen.Licenses))
     }
 
     @Test fun backFromATabGoesHome() {

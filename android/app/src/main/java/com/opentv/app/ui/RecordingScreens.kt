@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,9 +78,8 @@ import com.opentv.app.record.RecordPlanForm
 import com.opentv.app.record.RecordingFormat
 import com.opentv.app.record.RecordingState
 import com.opentv.app.ui.theme.Accent
+import com.opentv.app.ui.theme.LiveRed
 import kotlinx.coroutines.delay
-
-private val RecordingRed = Color(0xFFFF4D4D)
 
 private const val SKIP_MS = 10_000L
 private const val PLAYER_CONTROLS_TIMEOUT_MS = 3500L
@@ -101,18 +103,17 @@ fun RecordingsScreen(vm: MainViewModel) {
     val list = recorder.recordings
     val jobs = recorder.serverJobs
 
+    val total = remember(list) { list.sumOf { it.bytes } }
+    val free = remember(list) { recorder.store.freeBytes() }
+
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Recordings",
-                Modifier.weight(1f).padding(start = 12.dp),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = cs.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            ThemeToggle(vm)
+        ScreenHeader(
+            "Recordings",
+            subtitle = if (list.isEmpty()) null else
+                "${list.size} ${if (list.size == 1) "recording" else "recordings"} · ${DataUsage.format(total)} used · " +
+                    "${DataUsage.format(free)} free on the phone",
+        ) {
+            HeaderActions(vm)
         }
 
         message?.let { text ->
@@ -130,26 +131,18 @@ fun RecordingsScreen(vm: MainViewModel) {
         }
 
         if (list.isEmpty() && jobs.isEmpty()) {
-            Text(
-                "No recordings yet.\n\nWhile a channel plays, tap the red dot at the bottom of the picture and choose " +
-                    "where to record. Recordings are saved in the Movies/OpenTV folder of your phone, not inside the app, " +
-                    "even when the app is in the background, and you can watch them here later on a clean full screen.",
-                Modifier.padding(24.dp),
-                color = cs.onSurfaceVariant,
+            EmptyState(
+                Icons.Filled.VideoLibrary,
+                "No recordings yet",
+                "While a channel plays, tap the red dot at the bottom of the picture and choose where to record. " +
+                    "Recordings are saved in the Movies/OpenTV folder of your phone, not inside the app, even when the app " +
+                    "is in the background, and you can watch them here later on a clean full screen.",
+                Modifier.verticalScroll(rememberScrollState()),
             )
         } else {
-            val total = remember(list) { list.sumOf { it.bytes } }
-            val free = remember(list) { recorder.store.freeBytes() }
-            Text(
-                "${list.size} ${if (list.size == 1) "recording" else "recordings"} · ${DataUsage.format(total)} used · " +
-                    "${DataUsage.format(free)} free on the phone",
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = cs.onSurfaceVariant,
-                fontSize = 12.sp,
-            )
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Recordings made on the server that are still running or not on the phone yet.
                 items(jobs, key = { "server-" + it.id }) { job ->
@@ -263,12 +256,12 @@ private fun ServerJobRow(
         Modifier
             .fillMaxWidth()
             .cardStyle(selected = isLive)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelLogo(ref, showLogo)
+        ChannelLogo(ref, showLogo, Modifier.size(56.dp))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(job.name, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text(job.name, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             Text(
                 "On the server · " + RecordingFormat.dateTime(job.startedAtMs),
                 color = cs.onSurfaceVariant,
@@ -279,7 +272,7 @@ private fun ServerJobRow(
                 isLive -> {
                     Text(
                         "● Recording on the server · ${RecordingFormat.duration(liveDuration)} · ${DataUsage.format(liveBytes)}",
-                        color = RecordingRed,
+                        color = LiveRed,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
@@ -329,7 +322,7 @@ private fun ServerJobRow(
                     }
                 }
                 IconButton(onClick = onStop) {
-                    Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(28.dp).background(LiveRed, CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)
                     }
                 }
@@ -370,12 +363,12 @@ private fun RecordingRow(
             .fillMaxWidth()
             .cardStyle(selected = active)
             .clickable(enabled = !active && rec.bytes > 0L, onClick = onPlay)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelLogo(ref, showLogo)
+        ChannelLogo(ref, showLogo, Modifier.size(56.dp))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(rec.channelName, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text(rec.channelName, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             Text(
                 RecordingFormat.dateTime(rec.startedAtMs),
                 color = cs.onSurfaceVariant,
@@ -385,7 +378,7 @@ private fun RecordingRow(
             if (active) {
                 Text(
                     "● Recording now · ${RecordingFormat.duration(duration)} · ${DataUsage.format(size)}",
-                    color = RecordingRed,
+                    color = LiveRed,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -416,7 +409,7 @@ private fun RecordingRow(
                 }
             }
             IconButton(onClick = onStop) {
-                Box(Modifier.size(28.dp).background(RecordingRed, CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(28.dp).background(LiveRed, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.Stop, "Stop recording", Modifier.size(18.dp), Color.White)
                 }
             }

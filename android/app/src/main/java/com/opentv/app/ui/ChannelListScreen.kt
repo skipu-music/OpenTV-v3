@@ -1,40 +1,30 @@
 package com.opentv.app.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
 import com.opentv.app.NavTabs
 import com.opentv.app.Screen
+import com.opentv.app.Tab
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
@@ -52,7 +42,7 @@ fun MainViewModel.channelRow(ref: ChannelRef, list: List<ChannelRef>, title: Str
     )
 }
 
-/** A country, genre, favorites or recent list with a text filter (and genre chips for countries). */
+/** A country, genre, favorites or recent list with a text filter (and genre pills for countries). */
 @Composable
 fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
     val title: String
@@ -71,7 +61,7 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
         else -> { title = ""; emptyList() }
     }
 
-    // Genre chips only make sense on a country page.
+    // Genre pills only make sense on a country page.
     val categoriesByChannel: Map<String, List<String>> = if (screen is Screen.Country) {
         remember(screen, vm.offer) {
             vm.offer.filter { it.ref.cc == screen.code }.associate { it.ref.id to it.categories }
@@ -87,72 +77,47 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
             (category == null || categoriesByChannel[ref.id]?.contains(category) == true)
     }
 
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (NavTabs.isTabRoot(screen)) {
-                Spacer(Modifier.width(12.dp))
-            } else {
-                IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            }
-            Text(
-                title,
-                Modifier.weight(1f),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            ThemeToggle(vm)
+    Column(Modifier.fillMaxWidth()) {
+        ScreenHeader(
+            title,
+            subtitle = if (shown.size == 1) "1 channel" else "${shown.size} channels",
+            onBack = if (NavTabs.isTabRoot(screen)) null else ({ vm.back() }),
+        ) {
+            HeaderActions(vm)
         }
-        OutlinedTextField(
-            value = filter,
-            onValueChange = { filter = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            singleLine = true,
-            placeholder = { Text("Filter") },
-            shape = RoundedCornerShape(14.dp),
-        )
+        SearchField(filter, { filter = it }, "Filter this list", Modifier.padding(horizontal = 16.dp))
         if (categories.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { Chip("All", category == null) { category = null } }
+                item { FilterPill("All", category == null, { category = null }) }
                 items(categories) { id ->
-                    Chip(vm.genres.firstOrNull { it.id == id }?.name ?: id, category == id) {
-                        category = if (category == id) null else id
-                    }
+                    FilterPill(
+                        vm.genres.firstOrNull { it.id == id }?.name ?: id,
+                        category == id,
+                        { category = if (category == id) null else id },
+                    )
                 }
             }
         }
         when {
-            shown.isEmpty() -> Text(
-                if (screen == Screen.Favorites) "Tap the star next to a channel to save it here." else "No channels.",
-                Modifier.padding(24.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            else -> LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            shown.isNotEmpty() -> LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(shown) { ref -> vm.channelRow(ref, shown, title) }
             }
+            screen == Screen.Favorites && loaded.isEmpty() -> EmptyState(
+                Icons.Filled.Star,
+                "No favorites yet",
+                "Tap the star next to a channel to keep it here.",
+            ) {
+                Button(onClick = { vm.selectTab(Tab.BROWSE) }) { Text("Browse channels") }
+            }
+            screen == Screen.Recent && loaded.isEmpty() ->
+                EmptyState(Icons.Filled.History, "Nothing watched yet", "Channels you watch appear here.")
+            else -> EmptyState(Icons.Filled.Search, "No channels", "Nothing in this list matches.")
         }
     }
-}
-
-@Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Text(
-        label,
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) cs.primary.copy(alpha = 0.22f) else cs.surfaceVariant)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        color = if (selected) cs.primary else cs.onSurface,
-        maxLines = 1,
-    )
 }
