@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -78,6 +79,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -552,7 +554,12 @@ private fun VideoStage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(pm.errorMessage ?: "", color = Color.White, textAlign = TextAlign.Center)
-                Button(onClick = { pm.retry() }) { Text("Retry") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { pm.retry() }) { Text("Retry") }
+                    if (pm.recording == null && pm.playlist.size > 1) {
+                        OutlinedButton(onClick = { pm.step(1) }) { Text("Next channel", color = Color.White) }
+                    }
+                }
             }
         } else if (pm.isLoading || pm.isBuffering) {
             CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = Accent)
@@ -593,12 +600,11 @@ private fun VideoStage(
                     }
                     Text(
                         pm.channel?.name ?: "",
-                        Modifier.weight(1f).padding(horizontal = 4.dp),
+                        Modifier.weight(1f).padding(horizontal = 4.dp).ticker(),
                         color = Color.White,
                         fontSize = if (fullscreen) 18.sp else 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     val ch = pm.channel
                     if (ch != null) {
@@ -697,6 +703,12 @@ private fun VideoStage(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (fullscreen) {
+                                val previous = previousChannel(vm)
+                                if (previous != null) {
+                                    IconButton(onClick = { pm.play(previous); ui.poke() }) {
+                                        Icon(Icons.Filled.SwapHoriz, "Last channel: ${previous.name}", tint = Color.White)
+                                    }
+                                }
                                 IconButton(onClick = {
                                     ui.panel = if (ui.panel == Panel.Channels) Panel.None else Panel.Channels
                                     ui.poke()
@@ -1030,11 +1042,10 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
             ) {
                 Text(
                     title,
-                    Modifier.weight(1f),
+                    Modifier.weight(1f).ticker(),
                     style = MaterialTheme.typography.titleLarge,
                     color = cs.onBackground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "${shown.size}",
@@ -1042,6 +1053,28 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
                     color = cs.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium,
                 )
+            }
+            val previous = previousChannel(vm)
+            if (previous != null) {
+                Row(
+                    Modifier
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                        .clip(CircleShape)
+                        .background(cs.surfaceContainerHigh)
+                        .clickable { pm.play(previous) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp), tint = cs.primary)
+                    Text(
+                        "Last channel: ${previous.name}",
+                        Modifier.weight(1f, fill = false).ticker(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                    )
+                }
             }
             SearchField(
                 value = filter,
@@ -1081,6 +1114,12 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
 // ------------------------------------------------------------------------------------------
 // Full screen: channel strip (round logos, green ring on the channel that is playing)
 // ------------------------------------------------------------------------------------------
+
+/** The channel watched before this one (for the "last channel" button), when it still works. */
+private fun previousChannel(vm: MainViewModel): ChannelRef? {
+    val current = vm.playback.channel?.id ?: return null
+    return vm.visible(vm.library.recents.toList()).firstOrNull { it.id != current }
+}
 
 private enum class StripSource { Playlist, Recent, Favorites }
 
@@ -1232,14 +1271,13 @@ private fun StripTile(ref: ChannelRef, playing: Boolean, showLogo: Boolean, onCl
         }
         Text(
             ref.name,
-            Modifier.padding(top = 4.dp, start = 2.dp, end = 2.dp),
+            Modifier.padding(top = 4.dp, start = 2.dp, end = 2.dp).ticker(),
             color = if (playing) PlayingGreen else Glass.Text,
             fontSize = 11.sp,
             lineHeight = 13.sp,
             fontWeight = if (playing) FontWeight.Bold else FontWeight.Normal,
             textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
         )
     }
 }

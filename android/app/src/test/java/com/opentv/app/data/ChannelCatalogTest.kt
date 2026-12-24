@@ -148,4 +148,26 @@ class ChannelCatalogTest {
         assertTrue(StreamStatus.isPlausible(emptySet(), 100))
         assertTrue(StreamStatus.isPlausible(many, 0)) // no data loaded: nothing to protect
     }
+
+    @Test fun theOrderTheViewerChoosesIsApplied() {
+        val byName = CatalogFilter.select(entries, BrowseSource.All, null, "")
+        val names = byName.map { it.name }
+        assertEquals(names, CatalogFilter.ordered(byName, ChannelOrder.A_TO_Z, emptySet()).map { it.name })
+        assertEquals(names.reversed(), CatalogFilter.ordered(byName, ChannelOrder.Z_TO_A, emptySet()).map { it.name })
+        val star = byName.last()
+        val favoritesFirst = CatalogFilter.ordered(byName, ChannelOrder.FAVORITES_FIRST, setOf(star.id)).map { it.name }
+        assertEquals(star.name, favoritesFirst.first())
+        assertEquals(names.dropLast(1), favoritesFirst.drop(1))
+    }
+
+    @Test fun theChoicesOfTheCountriesPageAreRememberedAsText() {
+        for (source in listOf(BrowseSource.All, BrowseSource.OtherSports, BrowseSource.ByCountry("BD"), BrowseSource.ByCountry("PK"))) {
+            assertEquals(source, BrowseSource.of(source.code))
+        }
+        assertEquals(BrowseSource.All, BrowseSource.of(null))
+        assertEquals(BrowseSource.All, BrowseSource.of("cc:FR"))
+        assertEquals(BrowseSource.All, BrowseSource.of("something else"))
+        for (order in ChannelOrder.values()) assertEquals(order, ChannelOrder.of(order.id))
+        assertEquals(ChannelOrder.A_TO_Z, ChannelOrder.of(null))
+    }
 }

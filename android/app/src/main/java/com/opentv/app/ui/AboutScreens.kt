@@ -106,7 +106,6 @@ private val Parts = listOf(
     Part("Coil image loading, OkHttp and Okio", "Apache License 2.0", "apache-2.0.txt"),
     Part("Material icons", "Apache License 2.0", "apache-2.0.txt"),
     Part("Manrope typeface", "SIL Open Font License 1.1", "manrope-OFL.txt"),
-    Part("Channel list from the iptv-org project", "The Unlicense (public domain)", "unlicense.txt"),
 )
 
 @Composable

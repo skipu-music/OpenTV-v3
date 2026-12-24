@@ -160,6 +160,19 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_UPDATE_VERIFIED, false)
         set(value) = sp.edit().putBoolean(K_UPDATE_VERIFIED, value).apply()
 
+    /** The last choices on the Countries page, so that it opens the way it was left. */
+    var browseSource: String?
+        get() = sp.getString("browse_source", null)
+        set(value) = sp.edit().putString("browse_source", value).apply()
+
+    var browseGenre: String?
+        get() = sp.getString("browse_genre", null)
+        set(value) = sp.edit().putString("browse_genre", value).apply()
+
+    var browseOrder: String?
+        get() = sp.getString("browse_order", null)
+        set(value) = sp.edit().putString("browse_order", value).apply()
+
     var favorites: List<ChannelRef>
         get() = readRefs(K_FAVORITES)
         set(value) = writeRefs(K_FAVORITES, value)

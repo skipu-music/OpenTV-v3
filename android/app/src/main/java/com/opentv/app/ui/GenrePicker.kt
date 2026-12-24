@@ -27,13 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.opentv.app.data.Genre
 
 /**
- * The window over the app that lists every genre; tap one to choose it ("All genres" clears the choice).
+ * The window over the app that lists the categories; tap one to choose it ("All categories" clears the choice).
  * [selected] is the id of the chosen genre, or null.
  */
 @Composable
@@ -45,7 +44,7 @@ fun GenrePickerDialog(genres: List<Genre>, selected: String?, onSelect: (String?
             Column(Modifier.padding(top = 16.dp, bottom = 12.dp)) {
                 Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Genres",
+                        "Categories",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge,
                         color = cs.onSurface,
@@ -60,7 +59,7 @@ fun GenrePickerDialog(genres: List<Genre>, selected: String?, onSelect: (String?
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        GenreCell(null, "All genres", null, selected == null) { onSelect(null) }
+                        GenreCell(null, "All categories", null, selected == null) { onSelect(null) }
                     }
                     items(sorted) { g ->
                         GenreCell(g.id, g.name, g.count, selected == g.id) { onSelect(g.id) }
@@ -93,11 +92,10 @@ private fun GenreCell(id: String?, name: String, count: Int?, selected: Boolean,
         )
         Text(
             name,
-            Modifier.weight(1f),
+            Modifier.weight(1f).ticker(),
             style = MaterialTheme.typography.titleSmall,
             color = if (selected) cs.onPrimaryContainer else cs.onSurface,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         if (count != null) Text(count.toString(), color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
     }

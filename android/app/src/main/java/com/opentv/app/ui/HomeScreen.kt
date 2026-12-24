@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,7 +46,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.opentv.app.MainViewModel
@@ -157,7 +155,7 @@ fun HomeScreen(vm: MainViewModel) {
                 item { SectionHeader("Countries") }
                 items(matchingCountries) { c ->
                     BrowseCard(
-                        flagEmoji(c.code),
+                        c.code,
                         c.name,
                         c.count,
                         onClick = { vm.showBrowse(BrowseSource.ByCountry(c.code)) },
@@ -188,7 +186,7 @@ fun HomeScreen(vm: MainViewModel) {
             }
         }
         if (vm.genres.isNotEmpty()) {
-            item { SectionHeader("Browse by genre") }
+            item { SectionHeader("Browse by category") }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -210,7 +208,7 @@ fun HomeScreen(vm: MainViewModel) {
                 ) {
                     items(vm.countries) { c ->
                         BrowseCard(
-                            flagEmoji(c.code),
+                            c.code,
                             c.name,
                             c.count,
                             onClick = { vm.showBrowse(BrowseSource.ByCountry(c.code)) },
@@ -220,7 +218,7 @@ fun HomeScreen(vm: MainViewModel) {
                     if (vm.otherSportsCount > 0) {
                         item {
                             BrowseCard(
-                                "\u26BD",
+                                BADGE_SPORTS,
                                 "Sports of other countries",
                                 vm.otherSportsCount,
                                 onClick = { vm.showBrowse(BrowseSource.OtherSports) },
@@ -278,6 +276,7 @@ private fun ChannelRowOfCards(
                 isPlaying = ref.id == playingId,
                 isFavorite = ref.id in favoriteIds,
                 onClick = { vm.open(ref, list, title) },
+                onToggleFavorite = { vm.library.toggleFavorite(ref) },
             )
         }
     }
@@ -336,13 +335,13 @@ private fun Hero(vm: MainViewModel, recents: List<ChannelRef>, favorites: List<C
                 if (playing != null) PlayingBars(Accent)
                 Text(label, color = Accent, style = MaterialTheme.typography.labelSmall)
             }
+            // a channel's name stays on one line and slides when it is long; the welcome sentence may take two
             Text(
                 ref?.name ?: "Live TV from all over the world",
-                Modifier.padding(top = 6.dp),
+                Modifier.padding(top = 6.dp).then(if (ref != null) Modifier.ticker() else Modifier),
                 color = Color.White,
                 style = MaterialTheme.typography.headlineSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (ref != null) 1 else 2,
             )
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

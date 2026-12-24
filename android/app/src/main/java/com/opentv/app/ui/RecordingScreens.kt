@@ -261,7 +261,7 @@ private fun ServerJobRow(
     ) {
         ChannelLogo(ref, showLogo, Modifier.size(56.dp))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(job.name, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            Text(job.name, Modifier.ticker(), color = cs.onSurface, maxLines = 1, style = MaterialTheme.typography.titleSmall)
             Text(
                 "On the server · " + RecordingFormat.dateTime(job.startedAtMs),
                 color = cs.onSurfaceVariant,
@@ -368,7 +368,7 @@ private fun RecordingRow(
     ) {
         ChannelLogo(ref, showLogo, Modifier.size(56.dp))
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(rec.channelName, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            Text(rec.channelName, Modifier.ticker(), color = cs.onSurface, maxLines = 1, style = MaterialTheme.typography.titleSmall)
             Text(
                 RecordingFormat.dateTime(rec.startedAtMs),
                 color = cs.onSurfaceVariant,

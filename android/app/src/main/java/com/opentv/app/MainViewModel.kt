@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogEntry
 import com.opentv.app.data.CatalogFilter
+import com.opentv.app.data.ChannelOrder
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.data.ChannelRepository
 import com.opentv.app.data.Country
@@ -259,9 +260,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** [list] (favorites, recent ...) without the channels that are not offered or do not work. */
     fun visible(list: List<ChannelRef>): List<ChannelRef> = if (!dataReady) list else CatalogFilter.keep(list, offerIds)
 
-    // The Browse grid's filters (the home screen sets them too).
-    var browseSource by mutableStateOf<BrowseSource>(BrowseSource.All)
-    var browseGenre by mutableStateOf<String?>(null)
+    // The Countries page's choices (the home screen sets them too); remembered between starts.
+    var browseSource by mutableStateOf(BrowseSource.of(prefs.browseSource))
+    var browseGenre by mutableStateOf(prefs.browseGenre)
+    var browseOrder by mutableStateOf(ChannelOrder.of(prefs.browseOrder))
+
+    /** The categories that have a working channel in [source], with how many there. */
+    fun genresIn(source: BrowseSource): List<Genre> = CatalogFilter.genres(CatalogFilter.inSource(offer, source), genreNames)
 
     /** Open the Browse tab showing [source] (and [genre], null = every genre). */
     fun showBrowse(source: BrowseSource, genre: String? = null) {
@@ -305,6 +310,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { updater.shouldShow || updater.mustConnect }
                 .distinctUntilChanged()
                 .collect { blocked -> if (blocked) playback.stop() }
+        }
+        viewModelScope.launch {
+            snapshotFlow { Triple(browseSource.code, browseGenre, browseOrder.id) }
+                .distinctUntilChanged()
+                .collect { (source, genre, order) ->
+                    prefs.browseSource = source
+                    prefs.browseGenre = genre
+                    prefs.browseOrder = order
+                }
         }
         recorder.refresh()
         recorder.resume() // server recordings that are still running or still to be saved on the phone

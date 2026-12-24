@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +40,7 @@ import com.opentv.app.ui.HomeScreen
 import com.opentv.app.ui.IntroScreen
 import com.opentv.app.ui.LicensesScreen
 import com.opentv.app.ui.NowPlayingBar
+import com.opentv.app.ui.OfflineBanner
 import com.opentv.app.ui.PlayerScreen
 import com.opentv.app.ui.PrivacyScreen
 import com.opentv.app.ui.RecordingPlayerScreen
@@ -97,6 +99,9 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
         if ((screen is Screen.Player || screen is Screen.RecordingPlayer) && !playback.hasSession) vm.back()
     }
 
+    // Each page keeps its place (scroll position, typed search) while the player or another page is on top of it.
+    val pages = rememberSaveableStateHolder()
+
     if (screen is Screen.Player) {
         PlayerScreen(vm, inPip = inPip, onBack = { vm.back() }, onEnterPip = onEnterPip)
     } else if (screen is Screen.RecordingPlayer) {
@@ -143,16 +148,21 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                     .statusBarsPadding()
                     .then(if (tab == null) Modifier.navigationBarsPadding() else Modifier),
             ) {
+                AnimatedVisibility(visible = !playback.isOnline, enter = expandVertically(), exit = shrinkVertically()) {
+                    OfflineBanner()
+                }
                 Box(Modifier.weight(1f).nestedScroll(scrollWatcher)) {
-                    when (screen) {
-                        Screen.Home -> HomeScreen(vm)
-                        Screen.Browse -> BrowseScreen(vm)
-                        Screen.Admin -> AdminScreen(vm)
-                        Screen.Recordings -> RecordingsScreen(vm)
-                        Screen.Settings -> SettingsScreen(vm)
-                        Screen.Privacy -> PrivacyScreen(vm)
-                        Screen.Licenses -> LicensesScreen(vm)
-                        else -> ChannelListScreen(vm, screen)
+                    pages.SaveableStateProvider(screen.toString()) {
+                        when (screen) {
+                            Screen.Home -> HomeScreen(vm)
+                            Screen.Browse -> BrowseScreen(vm)
+                            Screen.Admin -> AdminScreen(vm)
+                            Screen.Recordings -> RecordingsScreen(vm)
+                            Screen.Settings -> SettingsScreen(vm)
+                            Screen.Privacy -> PrivacyScreen(vm)
+                            Screen.Licenses -> LicensesScreen(vm)
+                            else -> ChannelListScreen(vm, screen)
+                        }
                     }
                 }
                 // Something plays and the small window is not there to show it (switched off, or Android does not allow

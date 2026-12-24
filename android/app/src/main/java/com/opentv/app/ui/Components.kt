@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -372,6 +373,7 @@ fun ChannelRow(
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(
                 ref.name,
+                Modifier.ticker(),
                 color = when {
                     glass -> if (isPlaying) Glass.Accent else Glass.Text
                     isPlaying -> cs.onPrimaryContainer
@@ -379,7 +381,6 @@ fun ChannelRow(
                 },
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (isPlaying) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -399,6 +400,20 @@ fun ChannelRow(
                 },
             )
         }
+    }
+}
+
+/** A thin strip over the pages while the phone has no internet. */
+@Composable
+fun OfflineBanner(modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().background(cs.errorContainer).padding(horizontal = 16.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.WifiOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = cs.onErrorContainer)
+        Text("No internet connection", style = MaterialTheme.typography.labelLarge, color = cs.onErrorContainer)
     }
 }
 
@@ -423,9 +438,8 @@ fun NowPlayingBar(
         if (recording) Box(Modifier.size(9.dp).background(LiveRed, CircleShape)) else PlayingBars(cs.primary)
         Text(
             title,
-            Modifier.weight(1f).padding(horizontal = 12.dp),
+            Modifier.weight(1f).padding(horizontal = 12.dp).ticker(),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleSmall,
             color = cs.onSurface,
         )

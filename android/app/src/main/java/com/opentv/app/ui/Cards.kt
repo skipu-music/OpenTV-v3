@@ -1,10 +1,13 @@
 package com.opentv.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -24,9 +27,10 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -45,23 +49,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.opentv.app.Tab
 import com.opentv.app.data.ChannelRef
-import com.opentv.app.data.Genre
 import com.opentv.app.ui.theme.FavoriteGold
 import com.opentv.app.ui.theme.LiveRed
 
 /**
- * A channel as a "poster": the logo on a light tile, the name underneath. Rows of these are the home screen.
- * A star marks a favorite; an orange frame and "LIVE" mark the channel that is playing now.
+ * A channel as a card: the logo on a light tile, the name underneath (it slides like a news ticker when it is too long).
+ * A star marks a favorite; a coloured frame and "LIVE" mark the channel that is playing now. Holding a card down
+ * adds it to the favorites or takes it out.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChannelCard(
     ref: ChannelRef,
@@ -69,14 +77,17 @@ fun ChannelCard(
     isPlaying: Boolean,
     isFavorite: Boolean,
     onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp? = 148.dp,
+    width: Dp? = 122.dp,
 ) {
     val cs = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(10.dp)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, label = "press")
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     // a row of cards has a fixed width; in a grid (width = null) the card fills its cell
     Column(
         modifier
@@ -86,46 +97,48 @@ fun ChannelCard(
                 scaleY = scale
             }
             .clip(shape)
-            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick),
+            .background(cs.surface)
+            .border(if (isPlaying) 2.dp else 1.dp, if (isPlaying) cs.primary else cs.outlineVariant, shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onLongClickLabel = if (isFavorite) "Remove favorite" else "Add favorite",
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val message = if (isFavorite) "Removed from Favorites" else "Added to Favorites"
+                    onToggleFavorite()
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                },
+                onClick = onClick,
+            ),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 11f)
-                .clip(shape)
-                .border(
-                    if (isPlaying) 2.5.dp else 1.dp,
-                    if (isPlaying) cs.primary else cs.outlineVariant,
-                    shape,
-                ),
-        ) {
-            ChannelLogo(ref, showLogo, Modifier.fillMaxSize(), shape = shape, contentPadding = 14.dp)
+        Box(Modifier.fillMaxWidth().aspectRatio(1.12f)) {
+            ChannelLogo(ref, showLogo, Modifier.fillMaxSize(), shape = RectangleShape, contentPadding = 10.dp)
             if (isFavorite) {
                 Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                    Modifier.align(Alignment.TopEnd).padding(5.dp).size(20.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.Star, contentDescription = "Favorite", modifier = Modifier.size(14.dp), tint = FavoriteGold)
+                    Icon(Icons.Filled.Star, contentDescription = "Favorite", modifier = Modifier.size(13.dp), tint = FavoriteGold)
                 }
             }
-            if (isPlaying) LiveBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
+            if (isPlaying) LiveBadge(Modifier.align(Alignment.BottomStart).padding(5.dp))
         }
-        Text(
-            ref.name,
-            Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
-            color = if (isPlaying) cs.primary else cs.onBackground,
-            style = MaterialTheme.typography.labelMedium,
-            fontSize = 13.sp,
-            minLines = 2,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
+            Text(
+                ref.name,
+                Modifier.ticker(),
+                color = if (isPlaying) cs.primary else cs.onSurface,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
+        }
     }
 }
 
-/** A country (flag + name + number of channels). */
+/** A country (round flag + name + number of channels); [badge] is a [CountryBadge] code. */
 @Composable
-fun BrowseCard(leading: String?, title: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun BrowseCard(badge: String, title: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier
@@ -134,21 +147,14 @@ fun BrowseCard(leading: String?, title: String, count: Int, onClick: () -> Unit,
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leading != null) {
-            Box(
-                Modifier.padding(end = 12.dp).size(44.dp).background(cs.surfaceContainerHigh, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(leading, fontSize = 22.sp)
-            }
-        }
+        CountryBadge(badge, 42.dp, Modifier.padding(end = 12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
+                Modifier.ticker(),
                 color = cs.onSurface,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text("$count channels", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
@@ -156,17 +162,17 @@ fun BrowseCard(leading: String?, title: String, count: Int, onClick: () -> Unit,
     }
 }
 
-/** A genre as a coloured tile with its icon. */
+/** A category as a coloured tile with its icon. */
 @Composable
 fun GenreTile(title: String, id: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val style = genreStyle(id)
     GradientTile(title, style.icon, style.color, onClick, modifier)
 }
 
-/** The tile that opens the list of every genre. */
+/** The tile that opens the list of every category. */
 @Composable
 fun AllGenresTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    GradientTile("All genres", Icons.Filled.Apps, Color(0xFF3A2315), onClick, modifier)
+    GradientTile("All categories", Icons.Filled.Apps, Color(0xFF3A2315), onClick, modifier)
 }
 
 @Composable
@@ -181,7 +187,7 @@ private fun GradientTile(title: String, icon: ImageVector, color: Color, onClick
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White)
-        Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, Modifier.ticker(), color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1)
     }
 }
 
@@ -212,12 +218,12 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, onSeeAll: (() ->
 
 private fun tabIcon(tab: Tab, selected: Boolean): ImageVector = when (tab) {
     Tab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
-    Tab.BROWSE -> if (selected) Icons.Filled.Apps else Icons.Outlined.Apps
+    Tab.BROWSE -> if (selected) Icons.Filled.Public else Icons.Outlined.Public
     Tab.FAVORITES -> if (selected) Icons.Filled.Star else Icons.Outlined.StarBorder
     Tab.RECORDINGS -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
 }
 
-/** The bottom bar: Home, Browse, Favorites, Recordings (its icon is red while something is being recorded). */
+/** The bottom bar: Home, Countries, Favorites, Recordings (its icon is red while something is being recorded). */
 @Composable
 fun AppTabBar(selected: Tab?, recording: Boolean, onSelect: (Tab) -> Unit) {
     val cs = MaterialTheme.colorScheme

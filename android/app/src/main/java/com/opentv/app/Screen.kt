@@ -33,7 +33,7 @@ sealed interface Screen {
 /** The four tabs of the bottom bar. */
 enum class Tab(val label: String) {
     HOME("Home"),
-    BROWSE("Browse"),
+    BROWSE("Countries"),
     FAVORITES("Favorites"),
     RECORDINGS("Recordings"),
 }
