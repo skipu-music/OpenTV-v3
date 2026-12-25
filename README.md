@@ -135,16 +135,16 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
 - **On this phone**: the phone must stay online. The file is saved in the phone's own storage, folder `Movies/OpenTV` (audio-only: `Music/OpenTV`), so it
   shows up in the gallery / file manager, does not grow the app's data, and stays when the app is uninstalled. Android 10+ needs no storage permission for this
   (MediaStore); on older versions the file goes to the app's folder on the shared storage. Only a small note per recording is kept inside the app.
-- **On the server**: the app sends the channel address to the recorder server (`server/`, on Render). The server records it and keeps recording while the phone is
+- **On the server**: the app sends the channel address to the recorder server (`cloudflare/`, on Cloudflare Workers; `server/` is the older Render version of the same protocol). The server records it and keeps recording while the phone is
   offline. While the phone is online it checks in every 15 s (every 5 s while it also fetches the file). **With a stop time** the recording ends exactly
   at that time, whether the phone is online or offline. **Without a stop time**, if the phone has not been online for **30 minutes** the server stops by itself
   and keeps what it has; if the phone is back earlier, the recording simply goes on until you stop it. **The file is downloaded while it is being recorded**:
   whenever the phone has internet, the part that is new since last time is added to the file in `Movies/OpenTV` (in slices of 4 MB, resumable, also from a later
   app start; after being offline it carries on from where it stopped; a half-finished file is visible in `Movies/OpenTV` meanwhile). When the recording ends
   the rest is fetched and the job is removed from the server. If the server has to rewrite the file (a trim after Stop with a shorter length) the phone starts
-  that file again from the beginning (`fileRev`). If the server loses a job for good (a free server forgets everything when it restarts), the part that
+  that file again from the beginning (`fileRev`). If the server loses a job for good (the Render server forgets everything when it restarts), the part that
   was already fetched is kept as a normal recording. Logic: `record/ServerTail.kt` (unit-tested). Pending server jobs are listed at the top of **Recordings**
-  (retry / discard). If Stop was pressed while the phone was offline and the phone only returns after the server gave up, the file is trimmed to where you stopped.
+  (retry / discard), and **Recordings -> Server storage** shows how full the server is and deletes one file or all finished ones. If Stop was pressed while the phone was offline and the phone only returns after the server gave up, the file is trimmed to where you stopped.
   The access code is asked once (stored only on the phone, not in the app or this repository). The server address is `recorder-url.txt` (first `https://` line),
   built into the app; empty = the server option is greyed out.
 - Home -> **Recordings** lists them (channel, date, length, size; delete with confirmation). Tapping one opens the **clean full-screen player**: landscape,
@@ -156,9 +156,10 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
 - Supported: HLS (`.m3u8`, live or finished, including AES-128 encrypted streams and fMP4) and direct video streams. **Not supported**: DASH (`.mpd`),
   HLS with a separate audio playlist (local recording only), and copy-protected (DRM / SAMPLE-AES) streams: the button then says why. Files are `.ts` (seekable)
   or `.mp4` (fragmented MP4 recordings play, but skipping may not work).
-- Free-Render honesty: the free server sleeps after 15 minutes without a request (a pinger, `server/keepalive.gs`, prevents that, but it is not a guarantee),
-  restarts erase the files on it (download soon), the free workspace has about 5 GB/month outbound traffic (every phone download counts), and a channel that
-  is blocked for the server's country cannot be recorded there. Only record what you are allowed to keep.
+- Server limits (Cloudflare free plan): 5 GB of storage in all, a daily allowance of database writes (several hours of recording), finished
+  recordings removed after 72 hours. The server records HLS only: not direct single-file streams and not channels with a separate audio playlist
+  (both can be recorded on the phone). A channel that is blocked for the server's location cannot be recorded there. See `cloudflare/README.md`.
+  Only record what you are allowed to keep.
 Logic: `record/Hls.kt` (playlist reader), `record/StreamRecorder.kt` (the downloader; start-point, retries, encryption, stall/storage/time limits),
 `record/MediaBackend.kt` + `PhoneStorage.kt` (where files live), `record/RecordingStore.kt` (files + small `.properties` notes), `record/ServerClient.kt`,
 `ServerWorker.kt` (live part: heartbeat, offline, stop), `ServerSync.kt` (download + saved job list), `record/RecordingManager.kt` and `RecordingService.kt`
@@ -198,7 +199,7 @@ no logo, or Data saver is on) the OpenTV icon (`res/drawable-nodpi/default_logo.
 **Player panels** – Settings (audio, captions, data saver, data readout, small floating window, smooth playback, clap control, recording, sleep timer), Quality (the resolution badge) and Record (the red dot: On this phone / On the server) open on the
 right side in full screen with no background, just text and ticks over the picture (inline they replace the channel list below the video, in the normal theme colours).
 
-Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording; `RecordSlots.kt` = the two-at-once rule), `server/` (recorder server for Render), `data/` (JSON repository,
+Layout: `player/` (ExoPlayer manager, `ScaleMode`, `VideoLayout` math, `TimeShift`, `DataUsage`, `OfflineNote` + unit tests), `record/` (recording; `RecordSlots.kt` = the two-at-once rule), `cloudflare/` (recorder server), `server/` (the older one for Render), `data/` (JSON repository,
 prefs, favorites), `stats/` (install statistics), `ui/` (Compose screens, `ScaleToggle.kt` for the button and toast).
 
 **Favorites / Recent logos** – a channel saved from a search result used to keep an empty logo (the search index has none). Saved channels are now

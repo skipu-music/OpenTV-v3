@@ -45,6 +45,7 @@ import com.opentv.app.ui.PlayerScreen
 import com.opentv.app.ui.PrivacyScreen
 import com.opentv.app.ui.RecordingPlayerScreen
 import com.opentv.app.ui.RecordingsScreen
+import com.opentv.app.ui.ServerStorageScreen
 import com.opentv.app.ui.SettingsScreen
 import com.opentv.app.update.ConnectScreen
 import com.opentv.app.update.UpdateScreen
@@ -158,6 +159,7 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                             Screen.Browse -> BrowseScreen(vm)
                             Screen.Admin -> AdminScreen(vm)
                             Screen.Recordings -> RecordingsScreen(vm)
+                            Screen.ServerStorage -> ServerStorageScreen(vm)
                             Screen.Settings -> SettingsScreen(vm)
                             Screen.Privacy -> PrivacyScreen(vm)
                             Screen.Licenses -> LicensesScreen(vm)

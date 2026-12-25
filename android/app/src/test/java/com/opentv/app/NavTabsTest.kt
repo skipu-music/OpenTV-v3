@@ -17,6 +17,8 @@ class NavTabsTest {
         assertEquals(Tab.BROWSE, NavTabs.tabOf(Screen.Country("BD")))
         assertEquals(Tab.BROWSE, NavTabs.tabOf(Screen.Genre("news")))
         assertEquals(Tab.HOME, NavTabs.tabOf(Screen.Recent))
+        assertEquals(Tab.RECORDINGS, NavTabs.tabOf(Screen.ServerStorage))
+        assertFalse(NavTabs.isTabRoot(Screen.ServerStorage))
     }
 
     @Test fun thePlayersAndTheHiddenStatsPageHaveNoBar() {

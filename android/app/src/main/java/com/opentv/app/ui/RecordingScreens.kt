@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
@@ -68,6 +70,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.opentv.app.MainViewModel
+import com.opentv.app.Screen
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.DataUsage
 import com.opentv.app.player.VideoLayout
@@ -128,6 +131,24 @@ fun RecordingsScreen(vm: MainViewModel) {
                 color = cs.onSurface,
                 fontSize = 13.sp,
             )
+        }
+
+        // The way to what the server holds (only for a phone that can use the server).
+        if (recorder.serverConfigured && recorder.hasServerCode) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .cardStyle()
+                    .clickable { vm.navigate(Screen.ServerStorage) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(Icons.Filled.Cloud, contentDescription = null, tint = cs.primary)
+                Text("Server storage", Modifier.weight(1f), color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+            }
         }
 
         if (list.isEmpty() && jobs.isEmpty()) {

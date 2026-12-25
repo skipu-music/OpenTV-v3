@@ -118,7 +118,7 @@ class ServerSync(
                 if (kept != null) {
                     SyncResult(null, notice = lostButKept(kept, p.name))
                 } else {
-                    SyncResult(p.copy(dead = true, status = "The server no longer has this recording (a free server forgets everything when it restarts)"))
+                    SyncResult(p.copy(dead = true, status = "The server no longer has this recording"))
                 }
             } else {
                 SyncResult(p.copy(status = ServerMessages.forError(e)))

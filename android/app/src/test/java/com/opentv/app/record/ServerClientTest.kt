@@ -23,6 +23,7 @@ class ServerClientTest {
     private val ranges = ArrayList<String?>()
     private var honourRange = true
     private var fileStatus = 200
+    private var cap = Int.MAX_VALUE
 
     private fun send(ex: LoopbackExchange, code: Int, text: String) = sendBytes(ex, code, text.toByteArray(Charsets.UTF_8), "application/json")
 
@@ -50,6 +51,8 @@ class ServerClientTest {
             }
             when {
                 path == "/info" -> send(ex, 200, """{"freeBytes":123456789,"running":1,"maxRunning":2,"jobs":1}""")
+                path == "/jobs" && ex.requestMethod == "GET" ->
+                    send(ex, 200, """{"jobs":[$jobJson,${jobJson.replace("abc123", "def456").replace("Zee Bangla", "সময় টিভি")}]}""")
                 path == "/jobs" && ex.requestMethod == "POST" -> when {
                     body.contains("\"busy\"") -> send(ex, 429, """{"error":"busy","detail":"Two jobs are already running"}""")
                     body.contains("\"nonsense\"") -> sendBytes(ex, 502, "<html>Bad gateway</html>".toByteArray(), "text/html")
@@ -72,9 +75,15 @@ class ServerClientTest {
                                 ex.responseHeaders.add("Content-Range", "bytes */${file.size}")
                                 send(ex, 416, """{"error":"range_not_satisfiable"}""")
                             } else {
-                                ex.responseHeaders.add("Content-Range", "bytes $from-${file.size - 1}/${file.size}")
-                                sendBytes(ex, 206, file.copyOfRange(from, file.size), "video/mp2t")
+                                val to = minOf(file.size.toLong(), from.toLong() + cap).toInt()
+                                ex.responseHeaders.add("Content-Range", "bytes $from-${to - 1}/${file.size}")
+                                sendBytes(ex, 206, file.copyOfRange(from, to), "video/mp2t")
                             }
+                        }
+                        cap < file.size -> {
+                            // no Range asked for, but the server still sends only the first part (and says so)
+                            ex.responseHeaders.add("Content-Range", "bytes 0-${cap - 1}/${file.size}")
+                            sendBytes(ex, 206, file.copyOfRange(0, cap), "video/mp2t")
                         }
                         else -> sendBytes(ex, 200, file, "video/mp2t")
                     }
@@ -323,5 +332,40 @@ class ServerClientTest {
         val old = ServerJob.fromJson(mapOf("id" to "d", "awayLimitMs" to 1_800_000L))!!
         assertFalse(old.awayIgnored)
         assertEquals(0L, old.fileRev)
+    }
+
+    @Test fun listsWhatTheServerHolds() {
+        val jobs = ServerClient(base, "secretcode").list()
+        assertEquals(listOf("abc123", "def456"), jobs.map { it.id })
+        assertEquals(listOf("Zee Bangla", "সময় টিভি"), jobs.map { it.name })
+        assertEquals(1L, jobs[0].createdAtMs)
+        assertEquals("GET /jobs", seen.last())
+    }
+
+    @Test fun anOlderServerDoesNotSayHowBigItsStorageIs() {
+        val info = ServerClient(base, "secretcode").info()
+        assertEquals(0L, info.totalBytes)
+        assertEquals(-1L, info.usedBytes)
+    }
+
+    @Test fun aDownloadThatComesInPartsIsAskedForUntilItIsWhole() {
+        cap = 1500
+        val out = ByteArrayOutputStream()
+        val progress = ArrayList<Long>()
+        val result = ServerClient(base, "secretcode").download("abc123", out, 0L, { false }) { progress += it }
+        assertArrayEquals(file, out.toByteArray())
+        assertEquals(5000L, result.endOffset)
+        assertEquals(5000L, result.totalBytes)
+        assertEquals(listOf(null, "bytes=1500-", "bytes=3000-", "bytes=4500-"), ranges)
+        assertEquals(progress.sorted(), progress)
+    }
+
+    @Test fun aCancelledDownloadDoesNotAskForTheNextPart() {
+        cap = 1500
+        var got = 0L
+        val out = ByteArrayOutputStream()
+        ServerClient(base, "secretcode").download("abc123", out, 0L, { got >= 1500L }) { got = it }
+        assertEquals(1500, out.size())
+        assertEquals(1, ranges.size)
     }
 }

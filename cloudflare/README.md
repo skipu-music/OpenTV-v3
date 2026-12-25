@@ -1,0 +1,61 @@
+# OpenTV recorder on Cloudflare Workers
+
+The same recording server as `server/` (the Render one), built on a free Cloudflare account: no card, no sleeping,
+and recordings stay until they are deleted or three days have passed. The app talks to both in the same way
+(see `server/README.md` for the requests), so only the server address changes.
+
+## Put it online
+
+Needs Node 22.19 or newer and a free Cloudflare account.
+
+```sh
+cd cloudflare
+npm ci
+npx wrangler login                  # or set CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers")
+npx wrangler deploy                 # prints https://opentv-recorder.<account>.workers.dev
+npx wrangler secret put ACCESS_CODE # at least 16 characters; type it when asked, never write it in a file
+```
+
+`https://opentv-recorder.<account>.workers.dev/ping` should answer `ok`. That address goes into the repository's
+`recorder-url.txt`. If the access code stays the same as before, the app does not ask for it again.
+
+Check the server once it is online (records one minute of a public test stream, downloads it, deletes it):
+
+```sh
+RECORDER_CODE=<the access code> node smoke.mjs https://opentv-recorder.<account>.workers.dev
+```
+
+No keep-alive pings are needed.
+
+## How it works
+
+- `src/index.js` checks the access code and sends files.
+- `src/hub.js` is one Durable Object that keeps the list of recordings. An alarm wakes it every few seconds; it reads
+  the channel's HLS playlist and notes what is new.
+- `src/shard.js` stores the video: each Shard object downloads pieces, keeps up to 800 MB, and streams them back.
+- `src/hls.js` and `src/rules.js` follow the phone recorder and the Python server.
+
+## Free plan limits that matter
+
+| What | Limit | What it means here |
+|---|---|---|
+| Storage | 5 GB in the account | The server stops at 4.7 GB (`QUOTA_BYTES`). Delete old recordings in the app: Recordings → Server storage |
+| Rows written | 100,000 a day | Several hours of recording a day fit easily; recording around the clock would not |
+| Requests | 100,000 a day | Plenty for one household |
+
+Limits change; check <https://developers.cloudflare.com/durable-objects/platform/pricing/>.
+
+## What it cannot record
+
+Only HLS (`.m3u8`) channels, which is almost all of them. Not: channels that send their sound as a separate stream,
+DRM-protected channels, DASH, and endless single-file streams. The app says so; those can be recorded on the phone.
+
+## Settings (optional, `vars` in `wrangler.jsonc`)
+
+`MAX_RUNNING` 2, `MAX_JOBS` 30, `RETENTION_HOURS` 72, `AWAY_LIMIT_SECONDS` 1800, `MAX_JOB_SECONDS` 21600,
+`NO_DATA_SECONDS` 90, `START_TIMEOUT_SECONDS` 45, `QUOTA_BYTES`, `MIN_FREE_BYTES`, `SHARD_LIMIT_BYTES`,
+`DOWNLOAD_CAP_BYTES`.
+
+## Tests
+
+`npm test` runs the whole server on this computer against a pretend channel.

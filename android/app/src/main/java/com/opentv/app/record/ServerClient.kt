@@ -46,6 +46,9 @@ class ServerJob(
      * and has to be fetched again from the start.
      */
     val fileRev: Long = 0L,
+    /** The channel's name and when the recording was asked for (for the "Server storage" page). */
+    val name: String = "",
+    val createdAtMs: Long = 0L,
 ) {
     val isFinished: Boolean get() = state == DONE || state == FAILED
 
@@ -78,6 +81,8 @@ class ServerJob(
                 paused = m.jsonBool("paused") ?: false,
                 onBreak = m.jsonBool("onBreak") ?: false,
                 fileRev = m.jsonLong("fileRev") ?: 0L,
+                name = m.jsonString("name") ?: "",
+                createdAtMs = m.jsonLong("createdAtMs") ?: 0L,
             )
         }
 
@@ -85,7 +90,14 @@ class ServerJob(
     }
 }
 
-class ServerInfo(val freeBytes: Long, val running: Int, val maxRunning: Int)
+class ServerInfo(
+    val freeBytes: Long,
+    val running: Int,
+    val maxRunning: Int,
+    /** The size of the server's storage and how much of it is used; 0 and -1 when the server does not say. */
+    val totalBytes: Long = 0L,
+    val usedBytes: Long = -1L,
+)
 
 /** The server answered, but with an error (wrong code, busy, not found ...). A lost connection is an [IOException] instead. */
 class ServerException(val status: Int, val error: String, val detail: String?) : Exception("Server answered $status $error")
@@ -107,6 +119,9 @@ interface ServerApi {
 
     fun delete(id: String)
 
+    /** Every recording the server holds, newest first. */
+    fun list(): List<ServerJob> = throw ServerException(404, "not_found", null)
+
     /**
      * Pause (true) or resume (false) the recording; nothing is kept while it is paused. An older server answers
      * "not found" (see [ServerWorker]).
@@ -124,8 +139,18 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
 
     override fun info(): ServerInfo {
         val m = call("GET", "/info", null, WAKE_READ_MS)
-        return ServerInfo(m.jsonLong("freeBytes") ?: 0L, (m.jsonLong("running") ?: 0L).toInt(), (m.jsonLong("maxRunning") ?: 1L).toInt())
+        return ServerInfo(
+            m.jsonLong("freeBytes") ?: 0L,
+            (m.jsonLong("running") ?: 0L).toInt(),
+            (m.jsonLong("maxRunning") ?: 1L).toInt(),
+            m.jsonLong("totalBytes") ?: 0L,
+            m.jsonLong("usedBytes") ?: -1L,
+        )
     }
+
+    override fun list(): List<ServerJob> =
+        (call("GET", "/jobs", null, QUICK_READ_MS)["jobs"] as? List<*>).orEmpty()
+            .mapNotNull { item -> (item as? Map<*, *>)?.let { ServerJob.fromJson(it) } }
 
     override fun create(request: ServerRequest): ServerJob {
         val fields = linkedMapOf<String, Any?>(
@@ -153,6 +178,19 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
         job(call("POST", "/jobs/${enc(id)}/" + (if (paused) "pause" else "resume"), "{}", QUICK_READ_MS))
 
     override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
+        var offset = from
+        var target = -1L // how big the file was when the first answer came
+        while (true) {
+            val part = fetchFile(id, out, offset, cancelled, progress)
+            if (target < 0L) target = part.totalBytes
+            // A server may answer with only the first part of what is left: ask again from where it ended.
+            if (cancelled() || part.endOffset <= offset || part.endOffset >= target) return part
+            offset = part.endOffset
+        }
+    }
+
+    /** One request for the file from byte [from] on. */
+    private fun fetchFile(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
         val conn = open("GET", "/jobs/${enc(id)}/file", FILE_READ_MS)
         try {
             if (from > 0L) conn.setRequestProperty("Range", "bytes=$from-")
@@ -254,7 +292,7 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
         const val CONNECT_MS = 20_000
         const val QUICK_READ_MS = 20_000
 
-        /** A free Render service that went to sleep needs about a minute to wake up. */
+        /** A server that went to sleep (a free one may) needs about a minute to wake up. */
         const val WAKE_READ_MS = 100_000
 
         /** Stopping may have to cut the file, which takes a while on a small server. */

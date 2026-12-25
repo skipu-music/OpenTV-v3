@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -342,7 +343,7 @@ class RecordingManager(context: Context) {
         } catch (e: ServerException) {
             ServerMessages.forError(e)
         } catch (e: IOException) {
-            "Could not reach the server. A free server needs about a minute to wake up: wait a little and try again"
+            "Could not reach the server. Check the internet, wait a little and try again"
         }
     }
 
@@ -361,7 +362,7 @@ class RecordingManager(context: Context) {
     private fun launch(r: Request) {
         val live = Live(r.channelId, r.channelName, r.mode, r.plan)
         if (r.mode == RecordMode.SERVER) {
-            live.serverStatus = "Starting the server (a sleeping server needs about a minute)"
+            live.serverStatus = "Starting on the server"
             live.serverPhase = ServerPhase.STARTING
         }
         val s = Session(r, live)
@@ -620,7 +621,7 @@ class RecordingManager(context: Context) {
     }
 
     private fun statusText(phase: ServerPhase, awayLeftMs: Long?, stopTimeRules: Boolean): String = when (phase) {
-        ServerPhase.STARTING -> "Starting the server (a sleeping server needs about a minute)"
+        ServerPhase.STARTING -> "Starting on the server"
         ServerPhase.RECORDING -> "Recording on the server"
         ServerPhase.OFFLINE ->
             "Phone offline: the server keeps recording" +
@@ -658,7 +659,7 @@ class RecordingManager(context: Context) {
                 if (pending?.recId != null) {
                     // Part of it is already on the phone (fetched while the server recorded): keep that as a recording.
                     changePending { list -> list.filter { it.id != pending.id } }
-                    message = "The server lost this recording. A free server forgets everything when it restarts"
+                    message = "The server lost this recording"
                     scope.launch {
                         val kept = withContext(Dispatchers.IO) { ServerSync.salvage(store, pending) }
                         postNotice(if (kept != null) ServerSync.lostButKept(kept, name) else "Nothing of $name was saved")
@@ -666,7 +667,7 @@ class RecordingManager(context: Context) {
                     }
                 } else {
                     if (sj != null) changePending { list -> list.map { if (it.id == sj.id) it.copy(dead = true, status = LOST_TEXT) else it } }
-                    message = "The server lost this recording. A free server forgets everything when it restarts, so nothing was saved"
+                    message = "The server lost this recording, so nothing was saved"
                 }
             }
             LiveResult.How.STOP_PENDING -> {
@@ -815,6 +816,46 @@ class RecordingManager(context: Context) {
         }
     }
 
+    // ---- what the server holds (the "Server storage" page) --------------------------------------------------------
+    /** Server jobs this phone is recording right now: they are stopped from the recordings list, not deleted here. */
+    fun recordingHereOnServer(): Set<String> = if (lives.isEmpty()) emptySet() else liveJobIds()
+
+    suspend fun serverStorage(): StorageAnswer = withContext(Dispatchers.IO) {
+        val api = serverApi() ?: return@withContext StorageAnswer(null, "The server is not set up")
+        try {
+            StorageAnswer(ServerStorage.load(api), null)
+        } catch (e: ServerException) {
+            StorageAnswer(null, ServerMessages.forError(e))
+        } catch (e: IOException) {
+            StorageAnswer(null, "Could not reach the server. Check the internet and try again")
+        }
+    }
+
+    /**
+     * Removes recordings from the server (and whatever the phone had already fetched of one it has not saved yet).
+     * Returns null, or a sentence saying what did not work.
+     */
+    suspend fun deleteFromServer(ids: List<String>): String? =
+        // In the recorder's own scope: leaving the page must not stop the work half way.
+        scope.async { removeFromServer(ids) }.await()
+
+    /** Main thread. */
+    private suspend fun removeFromServer(ids: List<String>): String? {
+        val api = serverApi() ?: return "The server is not set up"
+        val busy = liveJobIds()
+        val wanted = ids.filter { it !in busy }
+        val unsaved = snapshot().filter { it.id in wanted }
+        unsaved.forEach { discarded.add(it.id) } // stops a download that is under way
+        val result = withContext(Dispatchers.IO) { ServerStorage.delete(api, wanted) }
+        val gone = snapshot().filter { it.id in result.deleted } // (read again: a download may just have made its file)
+        changePending { list -> list.filter { it.id !in result.deleted } }
+        withContext(Dispatchers.IO) { gone.forEach { job -> job.recId?.let { store.delete(it) } } }
+        unsaved.forEach { discarded.remove(it.id) }
+        refresh()
+        startSync()
+        return result.problem
+    }
+
     // ---- the list of server jobs (saved, so a closed app finds it again) ----------------------------------------
     private fun snapshot(): List<PendingJob> = synchronized(lock) { pendingList }
 
@@ -876,6 +917,6 @@ class RecordingManager(context: Context) {
         private const val PROGRESS_EVERY_MS = 500L
         private const val DOWNLOAD_WAKE_MS = 3 * 3_600_000L
         private const val WAITING_TEXT = "Waiting for the internet"
-        private const val LOST_TEXT = "The server no longer has this recording (a free server forgets everything when it restarts)"
+        private const val LOST_TEXT = "The server no longer has this recording"
     }
 }

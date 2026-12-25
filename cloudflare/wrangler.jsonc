@@ -1,0 +1,17 @@
+// OpenTV recorder. Deploy: npm ci && npx wrangler deploy && npx wrangler secret put ACCESS_CODE
+// The access code is a secret: never write it in this file.
+{
+  "name": "opentv-recorder",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "HUB", "class_name": "Hub" },
+      { "name": "SHARD", "class_name": "Shard" }
+    ]
+  },
+  // SQLite-backed Durable Objects are the kind the free plan offers.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub", "Shard"] }]
+}

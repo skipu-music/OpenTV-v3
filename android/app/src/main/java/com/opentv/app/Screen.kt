@@ -17,6 +17,9 @@ sealed interface Screen {
     /** The saved recordings. */
     data object Recordings : Screen
 
+    /** What the recorder server holds, with a way to delete it. */
+    data object ServerStorage : Screen
+
     /** Full-screen player for one saved recording (nothing but the picture and its controls). */
     data object RecordingPlayer : Screen
 
@@ -52,7 +55,7 @@ object NavTabs {
         Screen.Home, Screen.Recent -> Tab.HOME
         Screen.Browse, is Screen.Country, is Screen.Genre -> Tab.BROWSE
         Screen.Favorites -> Tab.FAVORITES
-        Screen.Recordings -> Tab.RECORDINGS
+        Screen.Recordings, Screen.ServerStorage -> Tab.RECORDINGS
         Screen.Player, Screen.RecordingPlayer, Screen.Admin, Screen.Settings, Screen.Privacy, Screen.Licenses -> null
     }
 
