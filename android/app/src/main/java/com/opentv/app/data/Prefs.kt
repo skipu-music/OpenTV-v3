@@ -73,6 +73,25 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_REC_QUALITY, 0).coerceIn(0, 2)
         set(value) = sp.edit().putInt(K_REC_QUALITY, value).apply()
 
+    /** While the server records, bring the file over only on Wi-Fi (finished recordings are saved on any network). */
+    var wifiOnlyDownload: Boolean
+        get() = sp.getBoolean(K_WIFI_ONLY, false)
+        set(value) = sp.edit().putBoolean(K_WIFI_ONLY, value).apply()
+
+    /** Server recordings (job ids) whose download the viewer paused while they are still recording. */
+    var pausedDownloads: Set<String>
+        get() = sp.getStringSet(K_PAUSED_DOWNLOADS, null)?.toSet() ?: emptySet()
+        set(value) = sp.edit().putStringSet(K_PAUSED_DOWNLOADS, value).apply()
+
+    /** "Display and text size" (1 = the phone's own size). */
+    var displayScale: Float
+        get() = sp.getFloat("display_scale", 1f)
+        set(value) = sp.edit().putFloat("display_scale", value).apply()
+
+    var textScale: Float
+        get() = sp.getFloat("text_scale", 1f)
+        set(value) = sp.edit().putFloat("text_scale", value).apply()
+
     /** The notification permission was asked for once (Android 13+), so recording does not keep asking. */
     var askedNotifications: Boolean
         get() = sp.getBoolean(K_ASKED_NOTIF, false)
@@ -220,6 +239,8 @@ class Prefs(context: Context) {
         private const val K_CLAP = "clap_to_change"
         private const val K_REC_QUALITY = "record_quality"
         private const val K_ASKED_NOTIF = "asked_notifications"
+        private const val K_WIFI_ONLY = "wifi_only_download"
+        private const val K_PAUSED_DOWNLOADS = "paused_downloads"
         private const val K_FLOATING = "floating_window"
         private const val K_ASKED_FLOATING = "asked_floating"
         private const val K_FLOAT_X = "floating_x"

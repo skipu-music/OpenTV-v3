@@ -74,11 +74,45 @@ class ServerTailTest {
         dir.deleteRecursively()
     }
 
-    private fun tail(api: ServerApi) = ServerTail(
+    private var allowed = true
+
+    private fun tail(api: ServerApi, mayFetch: (String) -> Boolean = { allowed }) = ServerTail(
         api, store, { online },
         onChange = { changes += it },
         onProgress = { onPhone, onServer -> progress += onPhone to onServer },
+        mayFetch = mayFetch,
     )
+
+    @Test
+    fun aPausedDownloadFetchesNothingAndCarriesOnWhenResumed() {
+        val api = GrowingServer(all.copyOf(4_000))
+        allowed = false
+        val held = tail(api).step(pending, api.job, { false })
+        assertEquals(null, held.job.recId)
+        assertTrue("nothing was asked from the server", api.rangeStarts.isEmpty())
+        allowed = true
+        val step = tail(api).step(held.job, api.job, { false })
+        assertArrayEquals(all.copyOf(4_000), local(step.job))
+        allowed = false
+        api.data = all
+        api.job = fakeJob(bytes = all.size.toLong())
+        tail(api).step(step.job, api.job, { false })
+        assertArrayEquals("what is there stays, nothing is added", all.copyOf(4_000), local(step.job))
+        allowed = true
+        tail(api).step(step.job, api.job, { false })
+        assertArrayEquals(all, local(step.job))
+        assertEquals(listOf(0L, 4_000L), api.rangeStarts)
+    }
+
+    @Test
+    fun pausingDuringARoundStopsItAtOnce() {
+        val api = GrowingServer(all)
+        var asked = 0
+        // allowed for the check at the start and for the first two pieces, then the viewer presses Pause
+        val step = tail(api) { asked++ < 3 }.step(pending, api.job, { false })
+        assertFalse(step.more)
+        assertArrayEquals(all.copyOf(2_000), local(step.job))
+    }
 
     private fun local(p: PendingJob): ByteArray = File(URI(store.get(p.recId!!, activeId = p.recId)!!.location)).readBytes()
 

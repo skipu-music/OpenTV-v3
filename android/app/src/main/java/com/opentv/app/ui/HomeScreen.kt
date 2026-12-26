@@ -1,5 +1,8 @@
 package com.opentv.app.ui
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -86,7 +89,12 @@ fun HomeScreen(vm: MainViewModel) {
     // a few big genres as tiles; the "All genres" tile opens the list of all of them
     val topGenres = remember(vm.genres) { vm.genres.take(TOP_GENRES) }
 
+    // how many search results go side by side
+    val pixelsPerDp = LocalDensity.current.density
+    var columns by remember { mutableIntStateOf(3) }
+
     LazyColumn(
+        modifier = Modifier.onSizeChanged { columns = ChannelGridRule.columns(it.width / pixelsPerDp) },
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -147,8 +155,8 @@ fun HomeScreen(vm: MainViewModel) {
         if (q.isNotEmpty()) {
             if (results.isNotEmpty()) {
                 item { SectionHeader("Channels") }
-                items(results) { ref ->
-                    Row(Modifier.padding(horizontal = 16.dp)) { vm.channelRow(ref, results, "Search") }
+                items(results.chunked(columns)) { line ->
+                    ChannelGridLine(vm, line, columns) { vm.open(it, results, "Search") }
                 }
             }
             if (matchingCountries.isNotEmpty()) {

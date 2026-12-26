@@ -181,7 +181,7 @@ Build the APK:
 **App icon, opening screen** – the artwork is the supplied OpenTV TV-with-swirl image exactly as it is, on a transparent background (the stray highlight in
 its upper-left corner was removed). The launcher icon is an adaptive icon with a transparent background layer (`mipmap-anydpi-v26/ic_launcher.xml`,
 `drawable-nodpi/ic_launcher_art.png`): there is no coloured tile, so the phone's wallpaper shows behind it - clear on a dark wallpaper, faint on a very
-light one (the artwork is cream). **The opening** is the supplied animation video (`res/raw/opentv_intro.mp4`, about 4 s) played full screen **with its sound**, once at every start of the app
+light one (the artwork is cream). **The opening** is the supplied animation video (`res/raw/opentv_intro.mp4`, about 9.5 s) played full screen **with its sound**, once at every start of the app
 (not when you return to it), with no controls, no text and no still icon (`ui/IntroScreen.kt`; Android 12+ draws its own start screen, which is made a plain
 dark colour with a see-through icon in `values-v31/themes.xml`). The update check runs behind it exactly as before: if it is still running when the video
 ends, the last picture stays until it is done, and a waiting update screen comes right after the video (`IntroGate.kt`). The video does not take audio

@@ -27,6 +27,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.RawResourceDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -35,7 +36,7 @@ import com.opentv.app.R
 import kotlinx.coroutines.delay
 
 /** The opening video's own background (it is one flat dark colour at the top and bottom edge); also the system's start screen colour. */
-private val IntroBackground = Color(0xFF0C0F16)
+private val IntroBackground = Color(0xFF0C1016)
 
 /**
  * The app's opening: the supplied OpenTV animation (res/raw/opentv_intro.mp4), played once with its sound, full
@@ -52,7 +53,9 @@ fun IntroScreen(onFinished: () -> Unit) {
     // run while the app is stopped, which is exactly when the sound has to stop).
     val onScreen = remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     val player = remember {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
+        // (a phone whose hardware decoder refuses the portrait 1080p picture gets another decoder instead of no video)
+        val renderers = DefaultRenderersFactory(context.applicationContext).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context.applicationContext, renderers).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 /* handleAudioFocus = */ false,

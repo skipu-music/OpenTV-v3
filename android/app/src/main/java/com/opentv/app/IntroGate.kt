@@ -5,8 +5,11 @@ package com.opentv.app
  * check runs exactly as before. Pure Kotlin so it can be unit-tested.
  */
 object IntroGate {
-    /** The video is about 4 seconds; if it has neither ended nor failed after this long, go on anyway. */
-    const val MAX_MS = 9_000L
+    /** How long the opening video (res/raw/opentv_intro.mp4) is. Change this together with the file. */
+    const val VIDEO_MS = 9_500L
+
+    /** If the video has neither ended nor failed after this long (slow start included), go on anyway. */
+    const val MAX_MS = 14_000L
 
     /**
      * Whether the opening screen is still on.

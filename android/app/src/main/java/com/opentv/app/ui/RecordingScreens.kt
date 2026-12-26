@@ -1,6 +1,7 @@
 package com.opentv.app.ui
 
 import android.content.pm.ActivityInfo
+import androidx.compose.ui.draw.clip
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -181,6 +182,12 @@ fun RecordingsScreen(vm: MainViewModel) {
                         livePaused = live?.paused ?: false,
                         livePausable = live != null && live.pausable && !live.stopping,
                         download = download,
+                        downloadPaused = job.id in recorder.pausedDownloads,
+                        waitingForWifi = live?.waitingForWifi ?: false,
+                        // gone once Stop is pressed: what has ended is always saved
+                        onToggleDownload = if (live == null || live.stopping) null else {
+                            { recorder.setDownloadPaused(job.id, job.id !in recorder.pausedDownloads) }
+                        },
                         showLogo = !vm.playback.dataSaver,
                         onTogglePause = { live?.let { recorder.setPaused(it.channelId, !it.paused) } },
                         onStop = { live?.let { recorder.stop(it.channelId) } },
@@ -213,40 +220,48 @@ fun RecordingsScreen(vm: MainViewModel) {
     toDiscard?.let { job ->
         AlertDialog(
             onDismissRequest = { toDiscard = null },
-            title = { Text("Delete this server recording?") },
+            title = { Scaled { Text("Delete this server recording?") } },
             text = {
-                Text(
-                    "${job.name} will be removed from the server and will not be saved on your phone. " +
-                        "This cannot be undone.",
-                )
+                Scaled {
+                    Text(
+                        "${job.name} will be removed from the server and will not be saved on your phone. " +
+                            "This cannot be undone.",
+                    )
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    recorder.discardServerJob(job)
-                    toDiscard = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                Scaled {
+                    TextButton(onClick = {
+                        recorder.discardServerJob(job)
+                        toDiscard = null
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { toDiscard = null }) { Text("Cancel") } },
+            dismissButton = { Scaled { TextButton(onClick = { toDiscard = null }) { Text("Cancel") } } },
         )
     }
 
     toDelete?.let { rec ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
-            title = { Text("Delete this recording?") },
+            title = { Scaled { Text("Delete this recording?") } },
             text = {
-                Text(
-                    "${rec.channelName}, ${RecordingFormat.dateTime(rec.startedAtMs)} (${DataUsage.format(rec.bytes)}) " +
-                        "will be removed from the phone. This cannot be undone.",
-                )
+                Scaled {
+                    Text(
+                        "${rec.channelName}, ${RecordingFormat.dateTime(rec.startedAtMs)} (${DataUsage.format(rec.bytes)}) " +
+                            "will be removed from the phone. This cannot be undone.",
+                    )
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    recorder.delete(rec)
-                    toDelete = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                Scaled {
+                    TextButton(onClick = {
+                        recorder.delete(rec)
+                        toDelete = null
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
+            dismissButton = { Scaled { TextButton(onClick = { toDelete = null }) { Text("Cancel") } } },
         )
     }
 }
@@ -265,6 +280,9 @@ private fun ServerJobRow(
     livePaused: Boolean,
     livePausable: Boolean,
     download: com.opentv.app.record.DownloadInfo?,
+    downloadPaused: Boolean,
+    waitingForWifi: Boolean,
+    onToggleDownload: (() -> Unit)?,
     showLogo: Boolean,
     onTogglePause: () -> Unit,
     onStop: () -> Unit,
@@ -312,6 +330,36 @@ private fun ServerJobRow(
                     }
                     if (liveTimer != null) {
                         Text(liveTimer, color = cs.onSurfaceVariant, fontSize = 11.sp, maxLines = 2)
+                    }
+                    // Only the download while it records can be held back; what has ended is always saved.
+                    if (onToggleDownload != null) {
+                        if (downloadPaused) {
+                            Text(
+                                "Download paused. The rest is saved when the recording ends.",
+                                color = cs.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 3,
+                            )
+                        } else if (waitingForWifi) {
+                            Text(
+                                "Download waits for Wi-Fi (Wi-Fi only is on). The rest is saved when the recording ends.",
+                                color = cs.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 4,
+                            )
+                        }
+                        Text(
+                            if (downloadPaused) "Resume download" else "Pause download",
+                            Modifier
+                                .padding(top = 6.dp)
+                                .clip(CircleShape)
+                                .background(cs.surfaceContainerHighest)
+                                .clickable(onClick = onToggleDownload)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            color = cs.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                        )
                     }
                 }
                 download != null -> {

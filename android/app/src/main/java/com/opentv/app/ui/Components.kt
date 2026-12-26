@@ -345,64 +345,6 @@ fun ChannelLogo(
     }
 }
 
-@Composable
-fun ChannelRow(
-    ref: ChannelRef,
-    isPlaying: Boolean,
-    isFavorite: Boolean,
-    showLogo: Boolean,
-    onClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier,
-    glass: Boolean = false,
-) {
-    val cs = MaterialTheme.colorScheme
-    val base = modifier.fillMaxWidth()
-    val shaped = if (glass) {
-        base.clip(RoundedCornerShape(16.dp)).background(if (isPlaying) Glass.RowOn else Glass.Row)
-    } else {
-        base.cardStyle(selected = isPlaying)
-    }
-    Row(
-        shaped
-            .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChannelLogo(ref, showLogo)
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(
-                ref.name,
-                Modifier.ticker(),
-                color = when {
-                    glass -> if (isPlaying) Glass.Accent else Glass.Text
-                    isPlaying -> cs.onPrimaryContainer
-                    else -> cs.onSurface
-                },
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-            )
-            if (isPlaying) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val tint = if (glass) Glass.Accent else cs.primary
-                    PlayingBars(tint)
-                    Text("Now playing", color = tint, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        IconButton(onClick = onToggleFavorite) {
-            Icon(
-                if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
-                tint = when {
-                    isFavorite -> FavoriteGold
-                    else -> if (glass) Glass.Muted else cs.onSurfaceVariant
-                },
-            )
-        }
-    }
-}
-
 /** A thin strip over the pages while the phone has no internet. */
 @Composable
 fun OfflineBanner(modifier: Modifier = Modifier) {

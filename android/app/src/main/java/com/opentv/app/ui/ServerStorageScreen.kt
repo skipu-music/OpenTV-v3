@@ -247,9 +247,9 @@ private fun ServerFileRow(file: ServerJob, recordingHere: Boolean, unsaved: Bool
 private fun ConfirmDelete(title: String, message: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        title = { Scaled { Text(title) } },
+        text = { Scaled { Text(message) } },
+        confirmButton = { Scaled { TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) } } },
+        dismissButton = { Scaled { TextButton(onClick = onDismiss) { Text("Cancel") } } },
     )
 }

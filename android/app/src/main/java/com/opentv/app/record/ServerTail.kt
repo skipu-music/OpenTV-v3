@@ -27,13 +27,15 @@ class ServerTail(
     private val onChange: (PendingJob) -> Unit,
     /** Bytes now on the phone, and what the server has so far. */
     private val onProgress: (Long, Long) -> Unit = { _, _ -> },
+    /** False while the viewer does not want this job fetched yet (see [LiveDownloadRule]). Asked again and again. */
+    private val mayFetch: (jobId: String) -> Boolean = { true },
 ) {
     class Step(val job: PendingJob, val more: Boolean)
 
     /** One round: fetch up to [SLICE_BYTES] of what the server has beyond what the phone has. Never throws on network trouble. */
     fun step(start: PendingJob, sj: ServerJob, cancelled: () -> Boolean): Step {
         var p = start
-        if (p.dead || sj.isFinished || sj.bytes <= 0L || !isOnline()) return Step(p, false)
+        if (p.dead || sj.isFinished || sj.bytes <= 0L || !isOnline() || !mayFetch(p.id)) return Step(p, false)
 
         var rec = p.recId?.let { store.get(it, activeId = it) }
         if (rec != null && p.rev != sj.fileRev) {
@@ -60,7 +62,7 @@ class ServerTail(
         var done = offset
         try {
             store.open(rec, append = offset > 0L).use { out ->
-                api.download(p.id, out, offset, { cancelled() || done - offset >= SLICE_BYTES }) { d ->
+                api.download(p.id, out, offset, { cancelled() || !mayFetch(p.id) || done - offset >= SLICE_BYTES }) { d ->
                     done = d
                     onProgress(d, sj.bytes)
                 }

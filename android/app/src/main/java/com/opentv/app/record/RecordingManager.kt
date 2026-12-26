@@ -101,6 +101,9 @@ class RecordingManager(context: Context) {
         /** For a server recording: how much of it is already on this phone (it is fetched while the server records). */
         var phoneBytes by mutableLongStateOf(0L); internal set
 
+        /** For a server recording: the Wi-Fi only setting is holding the download back right now. */
+        var waitingForWifi by mutableStateOf(false); internal set
+
         /** Stop was pressed: what was recorded is being saved. */
         var stopping by mutableStateOf(false); internal set
 
@@ -109,6 +112,7 @@ class RecordingManager(context: Context) {
             listOfNotNull(
                 serverStatus,
                 if (mode == RecordMode.SERVER && phoneBytes > 0L) "On your phone: ${DataUsage.format(phoneBytes)}" else null,
+                if (waitingForWifi) "Download waits for Wi-Fi" else null,
                 RecordPlanForm.liveNote(plan, paused, skipping, timelineMs),
             ).joinToString(" · ").ifEmpty { null }
     }
@@ -137,6 +141,15 @@ class RecordingManager(context: Context) {
 
     /** Recordings made on the server that are not on the phone yet. */
     var serverJobs by mutableStateOf(pendingList); private set
+
+    /** The setting "download on Wi-Fi only" (only about the download while the server records). */
+    var wifiOnlyDownload by mutableStateOf(prefs.wifiOnlyDownload); private set
+
+    /** Job ids whose download the viewer paused. Forgotten when the job leaves the list. */
+    var pausedDownloads by mutableStateOf(prefs.pausedDownloads); private set
+
+    @Volatile private var wifiCheckedAt = 0L
+    @Volatile private var wifiSeen = false
 
     private class Request(
         val mode: RecordMode,
@@ -260,6 +273,21 @@ class RecordingManager(context: Context) {
         s.live.stopping = true
         s.fetcher?.abort()
     }
+
+    fun updateWifiOnlyDownload(on: Boolean) {
+        wifiOnlyDownload = on
+        prefs.wifiOnlyDownload = on
+        if (!on) lives.forEach { it.waitingForWifi = false }
+    }
+
+    /** Pause or resume bringing a running server recording to the phone. The recording itself is not touched. */
+    fun setDownloadPaused(jobId: String, paused: Boolean) {
+        pausedDownloads = if (paused) pausedDownloads + jobId else pausedDownloads - jobId
+        prefs.pausedDownloads = pausedDownloads
+    }
+
+    private fun downloadBlock(jobId: String): DownloadBlock? =
+        LiveDownloadRule.block(jobId in pausedDownloads, wifiOnlyDownload) { onWifi() }
 
     fun updateQuality(value: RecordQuality) {
         quality = value
@@ -606,6 +634,7 @@ class RecordingManager(context: Context) {
                     main.post { s.live.phoneBytes = onPhone }
                 }
             },
+            mayFetch = { id -> downloadBlock(id) == null },
         )
         return LiveFetch { job, cancelled ->
             val p = snapshot().firstOrNull { it.id == job.id }
@@ -613,6 +642,8 @@ class RecordingManager(context: Context) {
                 false
             } else {
                 val more = tail.step(p, job, cancelled).more
+                val waiting = downloadBlock(job.id) == DownloadBlock.WAITING_FOR_WIFI
+                main.post { s.live.waitingForWifi = waiting }
                 val last = latest
                 main.post { s.live.phoneBytes = last } // the throttle may have skipped the final value of this round
                 more
@@ -866,7 +897,15 @@ class RecordingManager(context: Context) {
             prefs.serverJobs = if (next.isEmpty()) null else PendingJobs.encode(next)
             next
         }
-        main.post { serverJobs = updated }
+        main.post {
+            serverJobs = updated
+            // a pause only belongs to a job that is still in the list
+            val known = snapshot().mapTo(HashSet()) { it.id }
+            if (pausedDownloads.any { it !in known }) {
+                pausedDownloads = pausedDownloads.filterTo(HashSet()) { it in known }
+                prefs.pausedDownloads = pausedDownloads
+            }
+        }
     }
 
     // ---- helpers --------------------------------------------------------------------------------------------------
@@ -878,6 +917,29 @@ class RecordingManager(context: Context) {
         caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (e: RuntimeException) {
         true
+    }
+
+    /** Whether the phone is on Wi-Fi (or a cable) now. Looked up at most once a second: it is asked for every piece. */
+    private fun onWifi(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (wifiCheckedAt == 0L || now - wifiCheckedAt >= 1_000L) {
+            wifiSeen = try {
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                when {
+                    caps == null -> false
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> false
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> true
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> true
+                    // a VPN that does not say what it runs over
+                    else -> caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            } catch (e: RuntimeException) {
+                false
+            }
+            wifiCheckedAt = now
+        }
+        return wifiSeen
     }
 
     /** A partial wake lock (the CPU keeps running with the screen off), always with a timeout. */

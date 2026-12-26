@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -164,7 +163,7 @@ fun BrowseScreen(vm: MainViewModel) {
             shown.isEmpty() -> EmptyState(Icons.Filled.Search, "No channel here right now", "Try another country or category.")
             else -> Box(Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 100.dp),
+                    columns = ChannelColumns,
                     state = gridState,
                     contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -243,7 +242,7 @@ private fun MoreMenu(vm: MainViewModel) {
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (order in ChannelOrder.values()) {
                 DropdownMenuItem(
-                    text = { Text(order.label) },
+                    text = { Scaled { Text(order.label) } },
                     onClick = {
                         vm.browseOrder = order
                         open = false
@@ -256,7 +255,7 @@ private fun MoreMenu(vm: MainViewModel) {
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(if (dark) "Light theme" else "Dark theme") },
+                text = { Scaled { Text(if (dark) "Light theme" else "Dark theme") } },
                 onClick = {
                     open = false
                     vm.setDarkTheme(!dark)
@@ -264,7 +263,7 @@ private fun MoreMenu(vm: MainViewModel) {
                 leadingIcon = { Icon(if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode, contentDescription = null) },
             )
             DropdownMenuItem(
-                text = { Text("Settings") },
+                text = { Scaled { Text("Settings") } },
                 onClick = {
                     open = false
                     vm.navigate(Screen.Settings)

@@ -32,6 +32,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.opentv.app.ui.Scaled
 import com.opentv.app.ui.AdminScreen
 import com.opentv.app.ui.AppTabBar
 import com.opentv.app.ui.BrowseScreen
@@ -81,17 +82,17 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
     if (vm.shouldAskOverlay) {
         AlertDialog(
             onDismissRequest = { vm.declineOverlay() },
-            title = { Text("Keep watching in a small window?") },
+            title = { Scaled { Text("Keep watching in a small window?") } },
             text = {
-                Text(
+                Scaled { Text(
                     "The channel can go on in a small window on top of the app's other screens, and, if you leave the " +
                         "app while it is small, on top of other apps. For that, Android needs \"Display over other apps\" switched on for OpenTV: tap Allow, then " +
                         "switch it on on the page that opens and come back. You can turn the small window off in the " +
                         "player's settings.",
-                )
+                ) }
             },
-            confirmButton = { TextButton(onClick = { vm.requestOverlayPermission() }) { Text("Allow") } },
-            dismissButton = { TextButton(onClick = { vm.declineOverlay() }) { Text("Not now") } },
+            confirmButton = { Scaled { TextButton(onClick = { vm.requestOverlayPermission() }) { Text("Allow") } } },
+            dismissButton = { Scaled { TextButton(onClick = { vm.declineOverlay() }) { Text("Not now") } } },
         )
     }
 

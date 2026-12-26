@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.provider.Settings
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +51,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -125,6 +129,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.opentv.app.data.BrowseSource
+import com.opentv.app.data.CatalogFilter
 import com.opentv.app.MainViewModel
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.ClapAction
@@ -1003,7 +1009,7 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
     val playingIndex = shown.indexOfFirst { it.id == playingId }
 
     // Always bring the channel that is playing into view, however long the list is.
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     var placed by remember { mutableStateOf(false) }
     LaunchedEffect(playingIndex, ui.panel) {
         if (ui.panel != Panel.None || playingIndex < 0) return@LaunchedEffect
@@ -1089,23 +1095,12 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
                     color = cs.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
+                ChannelGrid(
+                    vm,
+                    shown,
                     Modifier.fillMaxWidth().weight(1f),
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(shown) { ref ->
-                        ChannelRow(
-                            ref = ref,
-                            isPlaying = ref.id == playingId,
-                            isFavorite = lib.isFavorite(ref.id),
-                            showLogo = !pm.dataSaver,
-                            onClick = { pm.play(ref, list, title) },
-                            onToggleFavorite = { lib.toggleFavorite(ref) },
-                        )
-                    }
-                }
+                ) { pm.play(it, list, title) }
             }
         }
     }
@@ -1121,7 +1116,13 @@ private fun previousChannel(vm: MainViewModel): ChannelRef? {
     return vm.visible(vm.library.recents.toList()).firstOrNull { it.id != current }
 }
 
-private enum class StripSource { Playlist, Recent, Favorites }
+/** What the strip over the picture shows. */
+private sealed interface StripSource {
+    data object Playlist : StripSource
+    data object Recent : StripSource
+    data object Favorites : StripSource
+    data class Category(val id: String) : StripSource
+}
 
 @Composable
 private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
@@ -1129,18 +1130,26 @@ private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
     val lib = vm.library
 
     var menu by remember { mutableStateOf(false) }
-    var source by remember { mutableStateOf(StripSource.Playlist) }
+    var source by remember { mutableStateOf<StripSource>(StripSource.Playlist) }
 
     val playlistName = pm.playlistTitle.ifBlank { "Channels" }
-    val title = if (menu) "Live TV" else when (source) {
+    val chosen = source
+    val categoryId = (chosen as? StripSource.Category)?.id
+    val inCategory = remember(categoryId, vm.offer) {
+        if (categoryId == null) emptyList() else CatalogFilter.select(vm.offer, BrowseSource.All, categoryId, "")
+    }
+    val sourceName = when (chosen) {
         StripSource.Playlist -> playlistName
         StripSource.Recent -> "Recent"
         StripSource.Favorites -> "Favorites"
+        is StripSource.Category -> vm.genres.firstOrNull { it.id == chosen.id }?.name ?: chosen.id
     }
-    val items: List<ChannelRef> = when (source) {
+    val title = if (menu) "Live TV" else sourceName
+    val items: List<ChannelRef> = when (chosen) {
         StripSource.Playlist -> pm.playlist
         StripSource.Recent -> lib.recents.toList()
         StripSource.Favorites -> lib.favorites.toList()
+        is StripSource.Category -> inCategory
     }
     val playingId = pm.channel?.id
 
@@ -1192,6 +1201,12 @@ private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
                                 source = StripSource.Favorites; menu = false
                             }
                         }
+                        // every category, the biggest first
+                        items(vm.genres, key = { it.id }) { genre ->
+                            MenuTile(genreStyle(genre.id).icon, genre.name, genre.count) {
+                                source = StripSource.Category(genre.id); menu = false
+                            }
+                        }
                     }
                     items.isEmpty() -> Text(
                         "Nothing here yet.",
@@ -1216,11 +1231,6 @@ private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
                             }
                         }
 
-                        val playTitle = when (source) {
-                            StripSource.Playlist -> playlistName
-                            StripSource.Recent -> "Recent"
-                            StripSource.Favorites -> "Favorites"
-                        }
                         LazyRow(
                             state = state,
                             contentPadding = PaddingValues(start = sidePad, end = sidePad, top = 6.dp, bottom = 12.dp),
@@ -1231,7 +1241,7 @@ private fun ChannelStrip(vm: MainViewModel, onClose: () -> Unit) {
                                     ref = ref,
                                     playing = ref.id == playingId,
                                     showLogo = !pm.dataSaver,
-                                    onClick = { pm.play(ref, items, playTitle) },
+                                    onClick = { pm.play(ref, items, sourceName) },
                                 )
                             }
                         }
@@ -1298,7 +1308,7 @@ private fun MenuTile(icon: ImageVector, label: String, count: Int, onClick: () -
         }
         Text(
             label,
-            Modifier.padding(top = 4.dp),
+            Modifier.padding(top = 4.dp).ticker(),
             color = Glass.Text,
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
@@ -1360,31 +1370,31 @@ internal fun SettingsPanel(
         SwitchRow("Data saver (max 480p, no logos)", pm.dataSaver, c, glass) { pm.updateDataSaver(it) }
         SwitchRow("Show data used on the picture", pm.showDataUsage, c, glass) { pm.updateShowDataUsage(it) }
         SwitchRow("Small floating window", vm.floatingEnabled, c, glass) { vm.updateFloating(it) }
-        Text(
-            if (vm.floatingEnabled && !vm.overlayGranted) {
-                "When you leave this screen the channel can go on in a small window. " +
-                    "Android first needs \"Display over other apps\" switched on for OpenTV (switch it on, then come back)."
-            } else {
-                "When you leave this screen the channel goes on in a small window. Leave the app from the small window " +
-                    "and it plays on over other apps; leave the app from this big screen and it pauses. " +
-                    "Drag the small window anywhere, pinch it with two fingers to make it bigger or smaller, \u2039 \u203A change " +
-                    "the channel, tap it to come back, \u2715 stops the channel."
-            },
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            color = c.muted,
-            fontSize = 12.sp,
+        if (vm.floatingEnabled && !vm.overlayGranted) {
+            Text(
+                "Switch on \"Display over other apps\" for OpenTV, then come back.",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = c.accent,
+                fontSize = 12.sp,
+            )
+        }
+        Details(
+            "When you leave this screen the channel goes on in a small window. Leave the app from the small window " +
+                "and it plays on over other apps; leave the app from this big screen and it pauses. " +
+                "Drag the small window anywhere, pinch it with two fingers to make it bigger or smaller, \u2039 \u203A change " +
+                "the channel, tap it to come back, \u2715 stops the channel. Over other apps it needs Android's " +
+                "\"Display over other apps\" switched on for OpenTV.",
+            c,
         )
         SectionTitle("Smooth playback", c)
         listOf(0 to "Off (always at live)", 30 to "30 seconds behind live", 60 to "1 minute behind live", 120 to "2 minutes behind live")
             .forEach { (sec, label) ->
                 OptionRow(label, pm.bufferCushionSec == sec, c) { pm.updateBufferCushion(sec) }
             }
-        Text(
+        Details(
             "Plays a little behind live, so the picture keeps going for a while if the internet drops. " +
                 "How far back is possible depends on the channel.",
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            color = c.muted,
-            fontSize = 12.sp,
+            c,
         )
         SectionTitle("Clap control", c)
         val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -1403,13 +1413,11 @@ internal fun SettingsPanel(
                     OptionRow(label, vm.clap.sensitivity == level, c) { vm.clap.updateSensitivity(level) }
                 }
         }
-        Text(
+        Details(
             "Clap twice for the next channel, three times for the previous one. The microphone only measures how loud " +
                 "it is while a channel plays: nothing is recorded or sent. Works best with headphones; loud sound from the " +
                 "phone's own speaker (or applause on TV) can trigger it by mistake.",
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            color = c.muted,
-            fontSize = 12.sp,
+            c,
         )
         vm.clap.problem?.let { problem ->
             Text(problem, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Color(0xFFFFB4AB), fontSize = 12.sp)
@@ -1422,14 +1430,23 @@ internal fun SettingsPanel(
         ).forEach { (q, label) ->
             OptionRow(label, vm.recorder.quality == q, c) { vm.recorder.updateQuality(q) }
         }
-        Text(
+        Details(
             "The red button saves the channel on your phone (Movies/OpenTV folder) or on the server (not a screen recording): " +
                 "it keeps going in the background and shows the same clean picture however you watched. It downloads its own " +
                 "copy, so it uses extra data while you watch. Delete recordings from the Recordings list on the home screen.",
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            color = c.muted,
-            fontSize = 12.sp,
+            c,
         )
+        if (vm.recorder.serverConfigured) {
+            SwitchRow("Wi-Fi only download (server recording)", vm.recorder.wifiOnlyDownload, c, glass) {
+                vm.recorder.updateWifiOnlyDownload(it)
+            }
+            Details(
+                "While the server is still recording, the file comes to your phone only over Wi-Fi. A recording that has " +
+                    "ended (Stop or the stop time) is always saved to the phone, on mobile data too. You can also pause one " +
+                    "recording's download on the Recordings page.",
+                c,
+            )
+        }
         SectionTitle("Sleep timer", c)
         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
             OptionRow(label, pm.sleepMinutes == m, c) {
@@ -1462,6 +1479,28 @@ private fun QualityPanel(pm: PlaybackManager, c: PanelColors, onPicked: () -> Un
                 }
             }
         }
+    }
+}
+
+/** A long explanation that stays out of the way until "Details" is tapped. */
+@Composable
+internal fun Details(text: String, c: PanelColors) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(
+            Modifier.clip(CircleShape).clickable { open = !open }.padding(vertical = 8.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(if (open) "Hide details" else "Details", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Icon(
+                if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = c.accent,
+            )
+        }
+        if (open) Text(text, Modifier.padding(bottom = 6.dp), color = c.muted, fontSize = 12.sp)
     }
 }
 

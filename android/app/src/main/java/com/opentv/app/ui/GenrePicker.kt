@@ -40,29 +40,31 @@ fun GenrePickerDialog(genres: List<Genre>, selected: String?, onSelect: (String?
     val cs = MaterialTheme.colorScheme
     val sorted = genres.sortedBy { it.name.lowercase() }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(28.dp), color = cs.surfaceContainer) {
-            Column(Modifier.padding(top = 16.dp, bottom = 12.dp)) {
-                Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Categories",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = cs.onSurface,
-                    )
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
-                }
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 140.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        GenreCell(null, "All categories", null, selected == null) { onSelect(null) }
+        Scaled {
+            Surface(shape = RoundedCornerShape(28.dp), color = cs.surfaceContainer) {
+                Column(Modifier.padding(top = 16.dp, bottom = 12.dp)) {
+                    Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Categories",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = cs.onSurface,
+                        )
+                        IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Close") }
                     }
-                    items(sorted) { g ->
-                        GenreCell(g.id, g.name, g.count, selected == g.id) { onSelect(g.id) }
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 140.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            GenreCell(null, "All categories", null, selected == null) { onSelect(null) }
+                        }
+                        items(sorted) { g ->
+                            GenreCell(g.id, g.name, g.count, selected == g.id) { onSelect(g.id) }
+                        }
                     }
                 }
             }

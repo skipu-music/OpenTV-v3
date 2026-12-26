@@ -14,6 +14,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.opentv.app.ui.AppScale
 import com.opentv.app.ui.theme.OpenTvTheme
 
 class MainActivity : ComponentActivity() {
@@ -26,7 +27,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val dark = vm.darkOverride ?: isSystemInDarkTheme()
             OpenTvTheme(dark) {
-                OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
+                AppScale(vm.scaleChoice) {
+                    OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
+                }
             }
         }
         // Started from the small floating window's notification. Not again after a recreate.

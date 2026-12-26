@@ -30,7 +30,8 @@ class IntroGateTest {
 
     @Test
     fun aVideoThatNeverEndsIsGivenUpAfterAFewSeconds() {
-        // the video is about 4 s long: the safety limit leaves room for a slow phone but not for ever
-        assertTrue(IntroGate.MAX_MS in 6_000L..15_000L)
+        // the safety limit leaves room for a slow phone but not for ever
+        assertTrue("the whole video fits, with room for a slow start", IntroGate.MAX_MS >= IntroGate.VIDEO_MS + 3_000L)
+        assertTrue("and nobody waits for ever", IntroGate.MAX_MS <= 15_000L)
     }
 }

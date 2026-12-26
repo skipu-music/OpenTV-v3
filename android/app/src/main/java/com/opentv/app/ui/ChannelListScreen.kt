@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -28,19 +27,6 @@ import com.opentv.app.Tab
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
-
-/** One channel row wired to playback + favorites; [list] (named [title]) becomes the next/previous playlist. */
-@Composable
-fun MainViewModel.channelRow(ref: ChannelRef, list: List<ChannelRef>, title: String) {
-    ChannelRow(
-        ref = ref,
-        isPlaying = ref.id == playback.channel?.id,
-        isFavorite = library.isFavorite(ref.id),
-        showLogo = !playback.dataSaver,
-        onClick = { open(ref, list, title) },
-        onToggleFavorite = { library.toggleFavorite(ref) },
-    )
-}
 
 /** A country, genre, favorites or recent list with a text filter (and genre pills for countries). */
 @Composable
@@ -80,7 +66,9 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
     Column(Modifier.fillMaxWidth()) {
         ScreenHeader(
             title,
-            subtitle = if (shown.size == 1) "1 channel" else "${shown.size} channels",
+            // the cards have no star button: holding one down adds it to or takes it out of the favorites
+            subtitle = (if (shown.size == 1) "1 channel" else "${shown.size} channels") +
+                (if (screen == Screen.Favorites && shown.isNotEmpty()) " · hold one to remove it" else ""),
             onBack = if (NavTabs.isTabRoot(screen)) null else ({ vm.back() }),
         ) {
             HeaderActions(vm)
@@ -102,16 +90,11 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
             }
         }
         when {
-            shown.isNotEmpty() -> LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(shown) { ref -> vm.channelRow(ref, shown, title) }
-            }
+            shown.isNotEmpty() -> ChannelGrid(vm, shown) { vm.open(it, shown, title) }
             screen == Screen.Favorites && loaded.isEmpty() -> EmptyState(
                 Icons.Filled.Star,
                 "No favorites yet",
-                "Tap the star next to a channel to keep it here.",
+                "Hold a channel down to keep it here.",
             ) {
                 Button(onClick = { vm.selectTab(Tab.BROWSE) }) { Text("Browse channels") }
             }

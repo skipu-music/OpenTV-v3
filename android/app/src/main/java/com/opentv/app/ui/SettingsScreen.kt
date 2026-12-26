@@ -58,6 +58,8 @@ fun SettingsScreen(vm: MainViewModel) {
                     OptionRow("Same as the phone", vm.darkOverride == null, colors) { vm.setDarkTheme(null) }
                     OptionRow("Dark", vm.darkOverride == true, colors) { vm.setDarkTheme(true) }
                     OptionRow("Light", vm.darkOverride == false, colors) { vm.setDarkTheme(false) }
+                    SectionTitle("Display and text size", colors)
+                    ScaleSettings(vm, colors)
                 },
                 footer = {
                     SectionTitle("About", colors)

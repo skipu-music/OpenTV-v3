@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.opentv.app.ui.ScaleChoice
+import com.opentv.app.ui.ScaleRule
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogEntry
 import com.opentv.app.data.CatalogFilter
@@ -62,6 +64,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Clap to change channel: two claps = next channel, three = previous (same list as swiping). */
     val clap = ClapController(app, prefs, viewModelScope) { action ->
         playback.step(if (action == ClapAction.NEXT_CHANNEL) 1 else -1)
+    }
+
+    /** "Display and text size" from Settings. */
+    var scaleChoice by mutableStateOf(ScaleChoice(ScaleRule.display(prefs.displayScale), ScaleRule.text(prefs.textScale)))
+        private set
+
+    fun updateScale(display: Float, text: Float) {
+        val next = ScaleChoice(ScaleRule.display(display), ScaleRule.text(text))
+        scaleChoice = next
+        prefs.displayScale = next.display
+        prefs.textScale = next.text
     }
 
     /** True while the app is on screen (between onStart and onStop); the microphone is used only then. */
