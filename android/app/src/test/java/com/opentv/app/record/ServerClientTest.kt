@@ -17,10 +17,10 @@ class ServerClientTest {
     private lateinit var server: LoopbackWebServer
     private lateinit var base: String
     private val file = ByteArray(5000) { (it % 251).toByte() }
-    private val seen = ArrayList<String>()
-    private val auth = ArrayList<String?>()
+    private val seen: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+    private val auth: MutableList<String?> = java.util.Collections.synchronizedList(ArrayList())
     private val bodies = ArrayList<String>()
-    private val ranges = ArrayList<String?>()
+    private val ranges: MutableList<String?> = java.util.Collections.synchronizedList(ArrayList())
     private var honourRange = true
     private var fileStatus = 200
     private var cap = Int.MAX_VALUE
@@ -66,7 +66,7 @@ class ServerClientTest {
                 path == "/jobs/abc123/file" -> {
                     val h = ex.requestHeaders.getFirst("Range")
                     ranges += h
-                    val m = Regex("bytes=(\\d+)-").find(h ?: "")
+                    val m = Regex("bytes=(\\d+)-(\\d*)").find(h ?: "")
                     when {
                         fileStatus != 200 -> send(ex, fileStatus, """{"error":"still_recording"}""")
                         m != null && honourRange -> {
@@ -75,7 +75,8 @@ class ServerClientTest {
                                 ex.responseHeaders.add("Content-Range", "bytes */${file.size}")
                                 send(ex, 416, """{"error":"range_not_satisfiable"}""")
                             } else {
-                                val to = minOf(file.size.toLong(), from.toLong() + cap).toInt()
+                                val asked = m.groupValues[2].toIntOrNull()?.let { it + 1 } ?: file.size
+                                val to = minOf(file.size.toLong(), from.toLong() + cap, asked.toLong()).toInt()
                                 ex.responseHeaders.add("Content-Range", "bytes $from-${to - 1}/${file.size}")
                                 sendBytes(ex, 206, file.copyOfRange(from, to), "video/mp2t")
                             }
@@ -367,5 +368,29 @@ class ServerClientTest {
         ServerClient(base, "secretcode").download("abc123", out, 0L, { got >= 1500L }) { got = it }
         assertEquals(1500, out.size())
         assertEquals(1, ranges.size)
+    }
+
+    @Test fun aBigGapIsBroughtInPiecesSideBySideAndWrittenInOrder() {
+        val out = ByteArrayOutputStream()
+        val marks = ArrayList<Long>()
+        val result = ServerClient(base, "secretcode", piece = 1000).downloadUpTo("abc123", out, 1234L, 4321L, { false }) { marks += it }
+        assertArrayEquals(file.copyOfRange(1234, 4321), out.toByteArray())
+        assertEquals(4321L, result.endOffset)
+        assertEquals(listOf("bytes=1234-2233", "bytes=2234-3233", "bytes=3234-4233", "bytes=4234-4320"), ranges.sortedBy { it })
+        assertEquals(listOf(2234L, 3234L, 4234L, 4321L), marks)
+    }
+
+    @Test fun aLittleIsBroughtOverOneConnection() {
+        val out = ByteArrayOutputStream()
+        ServerClient(base, "secretcode", piece = 4000).downloadUpTo("abc123", out, 0L, 5000L, { false }) {}
+        assertArrayEquals(file, out.toByteArray())
+        assertEquals(listOf<String?>(null), ranges)
+    }
+
+    @Test fun aServerThatIgnoresRangesStillGivesTheWholeFile() {
+        honourRange = false
+        val out = ByteArrayOutputStream()
+        ServerClient(base, "secretcode", piece = 1000).downloadUpTo("abc123", out, 0L, 5000L, { false }) {}
+        assertArrayEquals(file, out.toByteArray())
     }
 }

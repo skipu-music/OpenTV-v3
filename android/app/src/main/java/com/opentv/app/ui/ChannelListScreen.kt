@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
@@ -63,29 +64,36 @@ fun ChannelListScreen(vm: MainViewModel, screen: Screen) {
             (category == null || categoriesByChannel[ref.id]?.contains(category) == true)
     }
 
+    BringBarsBack(shown.isEmpty())
+    // (kept here, so the line of categories is where it was when the top comes back)
+    val pillState = rememberLazyListState()
+
     Column(Modifier.fillMaxWidth()) {
-        ScreenHeader(
-            title,
-            // the cards have no star button: holding one down adds it to or takes it out of the favorites
-            subtitle = (if (shown.size == 1) "1 channel" else "${shown.size} channels") +
-                (if (screen == Screen.Favorites && shown.isNotEmpty()) " · hold one to remove it" else ""),
-            onBack = if (NavTabs.isTabRoot(screen)) null else ({ vm.back() }),
-        ) {
-            HeaderActions(vm)
-        }
-        SearchField(filter, { filter = it }, "Filter this list", Modifier.padding(horizontal = 16.dp))
-        if (categories.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        HidingTop(keep = shown.isEmpty()) {
+            ScreenHeader(
+                title,
+                // the cards have no star button: holding one down adds it to or takes it out of the favorites
+                subtitle = (if (shown.size == 1) "1 channel" else "${shown.size} channels") +
+                    (if (screen == Screen.Favorites && shown.isNotEmpty()) " · hold one to remove it" else ""),
+                onBack = if (NavTabs.isTabRoot(screen)) null else ({ vm.back() }),
             ) {
-                item { FilterPill("All", category == null, { category = null }) }
-                items(categories) { id ->
-                    FilterPill(
-                        vm.genres.firstOrNull { it.id == id }?.name ?: id,
-                        category == id,
-                        { category = if (category == id) null else id },
-                    )
+                HeaderActions(vm)
+            }
+            SearchField(filter, { filter = it }, "Filter this list", Modifier.padding(horizontal = 16.dp))
+            if (categories.isNotEmpty()) {
+                LazyRow(
+                    state = pillState,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item { FilterPill("All", category == null, { category = null }) }
+                    items(categories) { id ->
+                        FilterPill(
+                            vm.genres.firstOrNull { it.id == id }?.name ?: id,
+                            category == id,
+                            { category = if (category == id) null else id },
+                        )
+                    }
                 }
             }
         }

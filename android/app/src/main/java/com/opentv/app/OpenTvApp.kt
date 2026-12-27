@@ -1,5 +1,8 @@
 package com.opentv.app
 
+import androidx.compose.runtime.CompositionLocalProvider
+import com.opentv.app.ui.LocalBars
+import com.opentv.app.ui.BarsState
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -123,25 +126,24 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
             // Scrolling a list on (finger up) slides the bar away so the whole list shows; a small scroll back brings it again.
             val density = LocalDensity.current
             val hider = remember(density) { ScrollHider(hideAfterPx = with(density) { 28.dp.toPx() }, showAfterPx = with(density) { 12.dp.toPx() }) }
-            var barShown by remember { mutableStateOf(true) }
-            val scrollWatcher = remember(hider) {
+            val bars = remember(hider) { BarsState(hider) }
+            val scrollWatcher = remember(bars) {
                 object : NestedScrollConnection {
-                    // Finger down (any amount, even at the top of the list): the bar comes back.
+                    // Finger down (any amount, even at the top of the list): the bars come back.
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                        if (available.y > 0f) barShown = hider.onScroll(available.y)
+                        if (available.y > 0f) bars.scrolled(available.y)
                         return Offset.Zero // only watching: the list scrolls as usual
                     }
 
-                    // Finger up: hide the bar only when the list really moved (a list that fits the screen keeps the bar).
+                    // Finger up: hide the bars only when the list really moved (a list that fits the screen keeps them).
                     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                        if (consumed.y < 0f) barShown = hider.onScroll(consumed.y)
+                        if (consumed.y < 0f) bars.scrolled(consumed.y)
                         return Offset.Zero
                     }
                 }
             }
             LaunchedEffect(screen) {
-                hider.reset()
-                barShown = true
+                bars.show()
             }
 
             Column(
@@ -154,17 +156,19 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                     OfflineBanner()
                 }
                 Box(Modifier.weight(1f).nestedScroll(scrollWatcher)) {
-                    pages.SaveableStateProvider(screen.toString()) {
-                        when (screen) {
-                            Screen.Home -> HomeScreen(vm)
-                            Screen.Browse -> BrowseScreen(vm)
-                            Screen.Admin -> AdminScreen(vm)
-                            Screen.Recordings -> RecordingsScreen(vm)
-                            Screen.ServerStorage -> ServerStorageScreen(vm)
-                            Screen.Settings -> SettingsScreen(vm)
-                            Screen.Privacy -> PrivacyScreen(vm)
-                            Screen.Licenses -> LicensesScreen(vm)
-                            else -> ChannelListScreen(vm, screen)
+                    CompositionLocalProvider(LocalBars provides bars) {
+                        pages.SaveableStateProvider(screen.toString()) {
+                            when (screen) {
+                                Screen.Home -> HomeScreen(vm)
+                                Screen.Browse -> BrowseScreen(vm)
+                                Screen.Admin -> AdminScreen(vm)
+                                Screen.Recordings -> RecordingsScreen(vm)
+                                Screen.ServerStorage -> ServerStorageScreen(vm)
+                                Screen.Settings -> SettingsScreen(vm)
+                                Screen.Privacy -> PrivacyScreen(vm)
+                                Screen.Licenses -> LicensesScreen(vm)
+                                else -> ChannelListScreen(vm, screen)
+                            }
                         }
                     }
                 }
@@ -180,11 +184,11 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                     )
                 }
                 if (tab != null) {
-                    AnimatedVisibility(visible = barShown, enter = expandVertically(), exit = shrinkVertically()) {
+                    AnimatedVisibility(visible = bars.shown, enter = expandVertically(), exit = shrinkVertically()) {
                         AppTabBar(selected = tab, recording = vm.recorder.lives.isNotEmpty(), onSelect = { vm.selectTab(it) })
                     }
                     // While the bar is away the list still ends above the system's own navigation bar.
-                    AnimatedVisibility(visible = !barShown, enter = expandVertically(), exit = shrinkVertically()) {
+                    AnimatedVisibility(visible = !bars.shown, enter = expandVertically(), exit = shrinkVertically()) {
                         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                     }
                 }

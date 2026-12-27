@@ -130,10 +130,17 @@ interface ServerApi {
 
     /** Copies the file from byte [from] on into [out]; stops early (without error) when [cancelled] says so. */
     fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult
+
+    /**
+     * [download] of the bytes up to [until], which the server already has: a big gap may be brought with several
+     * connections at once.
+     */
+    fun downloadUpTo(id: String, out: OutputStream, from: Long, until: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult =
+        download(id, out, from, cancelled, progress)
 }
 
 /** HTTP implementation of [ServerApi] (see server/README.md for the protocol). */
-class ServerClient(baseUrl: String, code: String) : ServerApi {
+class ServerClient(baseUrl: String, code: String, private val piece: Int = ParallelFetch.PIECE) : ServerApi {
     private val base = baseUrl.trim().trimEnd('/')
     private val token = code.filter { it.code in 33..126 } // header-safe
 
@@ -229,6 +236,49 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
             return DownloadResult(offset, total)
         } finally {
             conn.disconnect()
+        }
+    }
+
+    override fun downloadUpTo(id: String, out: OutputStream, from: Long, until: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
+        // a little is quickest over one connection
+        if (until - from < 2L * piece) return download(id, out, from, cancelled, progress)
+        var reached = from
+        return try {
+            val end = ParallelFetch.run(from, until, out, cancelled, { reached = it; progress(it) }, piece) { a, b, stop ->
+                fetchPiece(id, a, b, stop)
+            }
+            DownloadResult(end, until)
+        } catch (e: NoRanges) {
+            download(id, out, reached, cancelled, progress) // a server that only sends whole files
+        }
+    }
+
+    private class NoRanges : IOException("the server ignores ranges")
+
+    /** Exactly the bytes [start, end) of the job's file. */
+    private fun fetchPiece(id: String, start: Long, end: Long, stop: () -> Boolean): ByteArray {
+        val conn = open("GET", "/jobs/${enc(id)}/file", FILE_READ_MS)
+        var whole = false
+        try {
+            conn.setRequestProperty("Range", "bytes=$start-${end - 1}")
+            val status = conn.responseCode
+            if (status == 200) throw NoRanges()
+            if (status != 206) throw failure(conn, status)
+            val data = ByteArray((end - start).toInt())
+            var at = 0
+            conn.inputStream.use { input ->
+                while (at < data.size) {
+                    if (stop()) throw IOException("stopped")
+                    val n = input.read(data, at, minOf(CHUNK, data.size - at))
+                    if (n < 0) throw IOException("the connection ended early")
+                    at += n
+                }
+            }
+            whole = true
+            return data
+        } finally {
+            // a connection that was read to the end stays open for the next piece
+            if (!whole) conn.disconnect()
         }
     }
 

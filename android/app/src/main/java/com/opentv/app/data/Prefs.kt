@@ -83,10 +83,10 @@ class Prefs(context: Context) {
         get() = sp.getStringSet(K_PAUSED_DOWNLOADS, null)?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet(K_PAUSED_DOWNLOADS, value).apply()
 
-    /** "Display and text size" (1 = the phone's own size). */
-    var displayScale: Float
-        get() = sp.getFloat("display_scale", 1f)
-        set(value) = sp.edit().putFloat("display_scale", value).apply()
+    /** "Display and text size" (1 = the app's normal size). */
+    var displaySize: Float
+        get() = sp.getFloat("display_size", 1f)
+        set(value) = sp.edit().putFloat("display_size", value).apply()
 
     var textScale: Float
         get() = sp.getFloat("text_scale", 1f)

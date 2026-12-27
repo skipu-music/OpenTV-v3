@@ -1,5 +1,9 @@
 package com.opentv.app
 
+import com.opentv.app.ui.SizeTrialOverlay
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -28,7 +32,11 @@ class MainActivity : ComponentActivity() {
             val dark = vm.darkOverride ?: isSystemInDarkTheme()
             OpenTvTheme(dark) {
                 AppScale(vm.scaleChoice) {
-                    OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
+                    Box(Modifier.fillMaxSize()) {
+                        OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
+                        // above everything, only while a size slider in Settings is being moved
+                        vm.sizeTrial?.let { SizeTrialOverlay(vm, it) }
+                    }
                 }
             }
         }

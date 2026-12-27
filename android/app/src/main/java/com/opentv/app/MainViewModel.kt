@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.opentv.app.ui.ScaleChoice
+import com.opentv.app.ui.SizeTrial
 import com.opentv.app.ui.ScaleRule
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogEntry
@@ -67,15 +68,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Display and text size" from Settings. */
-    var scaleChoice by mutableStateOf(ScaleChoice(ScaleRule.display(prefs.displayScale), ScaleRule.text(prefs.textScale)))
+    var scaleChoice by mutableStateOf(ScaleChoice(ScaleRule.display(prefs.displaySize), ScaleRule.text(prefs.textScale)))
         private set
 
     fun updateScale(display: Float, text: Float) {
         val next = ScaleChoice(ScaleRule.display(display), ScaleRule.text(text))
         scaleChoice = next
-        prefs.displayScale = next.display
+        prefs.displaySize = next.display
         prefs.textScale = next.text
     }
+
+    /** While a size slider is being moved: what the Countries page would look like (see SizeTrialOverlay). */
+    var sizeTrial by mutableStateOf<SizeTrial?>(null)
 
     /** True while the app is on screen (between onStart and onStop); the microphone is used only then. */
     var appVisible by mutableStateOf(false); private set

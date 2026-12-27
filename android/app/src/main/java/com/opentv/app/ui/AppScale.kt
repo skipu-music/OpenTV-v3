@@ -6,17 +6,16 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 
-/** The viewer's choice of "Display and text size" (1 = the phone's own size). */
+/** The viewer's choice of "Display and text size" (1 = the app's normal size, see [ScaleRule.BASE_DISPLAY]). */
 data class ScaleChoice(val display: Float = 1f, val text: Float = 1f)
 
 val LocalScaleChoice = compositionLocalOf { ScaleChoice() }
 
-/** The phone's own density, before the choice above was applied (for the preview in Settings). */
+/** The phone's own density, before the choice above was applied (for the preview while a slider is moved). */
 val LocalPhoneDensity = compositionLocalOf<Density?> { null }
 
 fun Density.scaledBy(choice: ScaleChoice): Density =
-    if (choice.display == 1f && choice.text == 1f) this
-    else Density(density * choice.display, fontScale * choice.text)
+    Density(density * ScaleRule.BASE_DISPLAY * choice.display, fontScale * choice.text)
 
 /** Around the whole app: everything inside is drawn at the chosen size. */
 @Composable

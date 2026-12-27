@@ -2,11 +2,14 @@ package com.opentv.app.ui
 
 import kotlin.math.roundToInt
 
-/** The limits of the two "Display and text size" sliders. 1.0 = the phone's own size. */
+/** The limits of the two "Display and text size" sliders. 1.0 = the app's normal size. */
 object ScaleRule {
     const val STEP = 0.05f
+
+    /** What the app calls 100%: everything a little smaller than the phone's own size, so more fits on the screen. */
+    const val BASE_DISPLAY = 0.85f
     const val DISPLAY_MIN = 0.85f
-    const val DISPLAY_MAX = 1.15f
+    const val DISPLAY_MAX = 1.35f
     const val TEXT_MIN = 0.85f
     const val TEXT_MAX = 1.30f
 

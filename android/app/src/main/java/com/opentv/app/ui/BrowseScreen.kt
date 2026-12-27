@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -71,8 +72,9 @@ import kotlinx.coroutines.launch
 private class SourceChoice(val source: BrowseSource, val badge: String, val label: String)
 
 /**
- * The "Countries" tab: round flags to choose the country, a category selector under them, then every channel of that
- * choice in a grid of cards. Search and the order of the cards are at the top right.
+ * The "Countries" tab: one line of round buttons - first the category (it shows the chosen one and opens the list),
+ * then the countries (tap the chosen country again for all of them) - and every channel of that choice in a grid of
+ * cards. Search and the order of the cards are at the top right. The whole top slides away while the list is pushed up.
  */
 @Composable
 fun BrowseScreen(vm: MainViewModel) {
@@ -96,7 +98,6 @@ fun BrowseScreen(vm: MainViewModel) {
 
     val choices = remember(vm.countries, vm.otherSportsCount) {
         buildList {
-            add(SourceChoice(BrowseSource.All, BADGE_ALL, "All"))
             vm.countries.forEach { c ->
                 add(SourceChoice(BrowseSource.ByCountry(c.code), c.code, if (c.code == "US") "USA" else c.name))
             }
@@ -124,36 +125,45 @@ fun BrowseScreen(vm: MainViewModel) {
     }
     BackHandler(enabled = searching) { closeSearch() }
 
+    BringBarsBack(vm.dataReady && shown.isEmpty())
+
     Column(Modifier.fillMaxSize()) {
-        if (searching) {
-            SearchHeader(filter, { filter = it }, onClose = { closeSearch() })
-        } else {
-            ScreenHeader("Countries", subtitle = if (vm.dataReady) "${shown.size} channels" else null, onBack = { vm.back() }) {
-                IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, contentDescription = "Search") }
-                MoreMenu(vm)
+        HidingTop(keep = searching) {
+            if (searching) {
+                SearchHeader(filter, { filter = it }, onClose = { closeSearch() })
+            } else {
+                ScreenHeader("Countries", subtitle = if (vm.dataReady) "${shown.size} channels" else null, onBack = { vm.back() }) {
+                    IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, contentDescription = "Search") }
+                    MoreMenu(vm)
+                }
             }
+            HorizontalDivider(color = cs.outlineVariant)
         }
 
-        HorizontalDivider(color = cs.outlineVariant)
+        // (kept outside the hiding part, so the line of buttons is where it was when it comes back)
         val stripState = rememberLazyListState()
         LaunchedEffect(source, choices.size) {
             val at = choices.indexOfFirst { it.source == source }
-            // keep the chosen country in view, with a bit of the one before it
-            if (at >= 0) stripState.animateScrollToItem((at - 1).coerceAtLeast(0))
+            // keep the chosen country in view, with a bit of the one before it (the category button is item 0)
+            stripState.animateScrollToItem(at.coerceAtLeast(0))
         }
-        LazyRow(
-            state = stripState,
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(choices) { choice ->
-                CountryChip(choice.badge, choice.label, selected = choice.source == source) { vm.browseSource = choice.source }
+        HidingTop(keep = shown.isEmpty()) {
+            LazyRow(
+                state = stripState,
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    CategoryChip(genre, genreName ?: "All", selected = source == BrowseSource.All) { pickGenre = true }
+                }
+                items(choices) { choice ->
+                    CountryChip(choice.badge, choice.label, selected = choice.source == source) {
+                        vm.browseSource = if (choice.source == source) BrowseSource.All else choice.source
+                    }
+                }
             }
+            HorizontalDivider(color = cs.outlineVariant)
         }
-        HorizontalDivider(color = cs.outlineVariant)
-
-        CategorySelector(genreName ?: "All", onClick = { pickGenre = true })
-        HorizontalDivider(color = cs.outlineVariant)
 
         when {
             !vm.dataReady -> Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -297,42 +307,65 @@ private fun CountryChip(badge: String, label: String, selected: Boolean, onClick
                 maxLines = 1,
             )
         }
-        val pointer = cs.primary
-        Canvas(Modifier.padding(bottom = 2.dp).size(width = 16.dp, height = 8.dp)) {
-            if (selected) {
-                val triangle = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(size.width, 0f)
-                    lineTo(size.width / 2f, size.height)
-                    close()
-                }
-                drawPath(triangle, pointer)
-            }
-        }
+        ChipPointer(selected)
     }
 }
 
-/** The wide "All (Category)" field that opens the list of categories. */
+/**
+ * The first button of the line: the category. It shows the chosen one ("All" = every category) and opens the list.
+ * [selected]: no country is chosen, so this is the list on screen; a chosen category keeps its outline either way.
+ */
 @Composable
-private fun CategorySelector(name: String, onClick: () -> Unit) {
+private fun CategoryChip(genreId: String?, label: String, selected: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .clip(CircleShape)
-            .border(1.dp, cs.outline, CircleShape)
-            .clickable(onClickLabel = "Choose a category", onClick = onClick)
-            .padding(start = 20.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "$name (Category)",
-            Modifier.weight(1f).ticker(),
-            style = MaterialTheme.typography.bodyLarge,
-            color = cs.onBackground,
-            maxLines = 1,
-        )
-        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = cs.onSurfaceVariant)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(if (selected) cs.primaryContainer else cs.surface)
+                .border(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected || genreId != null) cs.primary else cs.outlineVariant,
+                    CircleShape,
+                )
+                .clickable(onClickLabel = "Choose a category", onClick = onClick)
+                .padding(start = 7.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (genreId == null) {
+                CountryBadge(BADGE_ALL, 34.dp)
+            } else {
+                val style = genreStyle(genreId)
+                Box(Modifier.size(34.dp).background(style.color, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(style.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
+                }
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                maxLines = 1,
+            )
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = cs.onSurfaceVariant)
+        }
+        ChipPointer(selected)
+    }
+}
+
+/** The small pointer under the chosen button. */
+@Composable
+private fun ChipPointer(selected: Boolean) {
+    val pointer = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.padding(bottom = 2.dp).size(width = 16.dp, height = 8.dp)) {
+        if (selected) {
+            val triangle = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width / 2f, size.height)
+                close()
+            }
+            drawPath(triangle, pointer)
+        }
     }
 }
