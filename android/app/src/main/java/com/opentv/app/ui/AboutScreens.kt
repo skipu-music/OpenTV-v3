@@ -47,7 +47,8 @@ private val PrivacySections = listOf(
         "Only when you choose \"On the server\": the address of the channel you record, your recording settings " +
             "and the access code are sent to the developer's recording server (hosted on Cloudflare). The recording " +
             "stays there until your phone has saved it or you delete it, and finished recordings are deleted after " +
-            "72 hours at most.",
+            "72 hours at most. For a scheduled recording, the channel's address, the times, your time zone and a " +
+            "random number that names your installation are kept on that server until you delete the schedule.",
     ),
     Section(
         "Microphone",

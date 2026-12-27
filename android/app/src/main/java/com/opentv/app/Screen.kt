@@ -20,6 +20,9 @@ sealed interface Screen {
     /** What the recorder server holds, with a way to delete it. */
     data object ServerStorage : Screen
 
+    /** The daily recordings the server makes by itself. */
+    data object Schedules : Screen
+
     /** Full-screen player for one saved recording (nothing but the picture and its controls). */
     data object RecordingPlayer : Screen
 
@@ -56,7 +59,7 @@ object NavTabs {
         Screen.Browse, is Screen.Country, is Screen.Genre -> Tab.BROWSE
         Screen.Favorites -> Tab.FAVORITES
         Screen.Recordings, Screen.ServerStorage -> Tab.RECORDINGS
-        Screen.Player, Screen.RecordingPlayer, Screen.Admin, Screen.Settings, Screen.Privacy, Screen.Licenses -> null
+        Screen.Player, Screen.RecordingPlayer, Screen.Admin, Screen.Settings, Screen.Schedules, Screen.Privacy, Screen.Licenses -> null
     }
 
     /** The back stack after tapping [tab]: Home first, so Back from a tab goes Home. */

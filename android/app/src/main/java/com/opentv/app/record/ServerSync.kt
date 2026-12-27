@@ -175,7 +175,7 @@ class ServerSync(
         }
         val result = try {
             store.open(rec, append = offset > 0L).use { out ->
-                api.downloadUpTo(p.id, out, offset, sj.bytes, { isCancelled(p) }) { done -> listener.onProgress(p, done, sj.bytes) }
+                api.download(p.id, out, offset, { isCancelled(p) }) { done -> listener.onProgress(p, done, sj.bytes) }
             }
         } catch (e: ServerException) {
             return SyncResult(p.copy(status = ServerMessages.forError(e)))

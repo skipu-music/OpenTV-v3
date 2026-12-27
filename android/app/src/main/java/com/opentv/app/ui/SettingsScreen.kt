@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,6 +55,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 glass = false,
                 onToast = { hud = it },
                 header = {
+                    if (vm.recorder.serverConfigured) {
+                        SectionTitle("Server recording", colors)
+                        LinkRow(Icons.Filled.Schedule, "Scheduled recording") { vm.navigate(Screen.Schedules) }
+                    }
                     SectionTitle("Appearance", colors)
                     OptionRow("Same as the phone", vm.darkOverride == null, colors) { vm.setDarkTheme(null) }
                     OptionRow("Dark", vm.darkOverride == true, colors) { vm.setDarkTheme(true) }

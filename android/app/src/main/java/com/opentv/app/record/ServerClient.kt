@@ -49,6 +49,10 @@ class ServerJob(
     /** The channel's name and when the recording was asked for (for the "Server storage" page). */
     val name: String = "",
     val createdAtMs: Long = 0L,
+    val channelId: String = "",
+    /** Set for a recording a schedule made, with the install of the app it belongs to. */
+    val scheduleId: String = "",
+    val owner: String = "",
 ) {
     val isFinished: Boolean get() = state == DONE || state == FAILED
 
@@ -83,6 +87,9 @@ class ServerJob(
                 fileRev = m.jsonLong("fileRev") ?: 0L,
                 name = m.jsonString("name") ?: "",
                 createdAtMs = m.jsonLong("createdAtMs") ?: 0L,
+                channelId = m.jsonString("channelId") ?: "",
+                scheduleId = m.jsonString("scheduleId") ?: "",
+                owner = m.jsonString("owner") ?: "",
             )
         }
 
@@ -128,19 +135,26 @@ interface ServerApi {
      */
     fun setPaused(id: String, paused: Boolean): ServerJob = throw ServerException(404, "not_found", null)
 
+    /** The daily schedules. A server that does not know them answers "not found". */
+    fun schedules(): List<ServerSchedule> = throw ServerException(404, "not_found", null)
+
+    fun createSchedule(request: ScheduleRequest): ServerSchedule = throw ServerException(404, "not_found", null)
+
+    fun setScheduleOn(id: String, on: Boolean): ServerSchedule = throw ServerException(404, "not_found", null)
+
+    /** Its recordings are brought to the install named [owner] from now on. */
+    fun takeSchedule(id: String, owner: String): ServerSchedule = throw ServerException(404, "not_found", null)
+
+    fun deleteSchedule(id: String) {
+        throw ServerException(404, "not_found", null)
+    }
+
     /** Copies the file from byte [from] on into [out]; stops early (without error) when [cancelled] says so. */
     fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult
-
-    /**
-     * [download] of the bytes up to [until], which the server already has: a big gap may be brought with several
-     * connections at once.
-     */
-    fun downloadUpTo(id: String, out: OutputStream, from: Long, until: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult =
-        download(id, out, from, cancelled, progress)
 }
 
 /** HTTP implementation of [ServerApi] (see server/README.md for the protocol). */
-class ServerClient(baseUrl: String, code: String, private val piece: Int = ParallelFetch.PIECE) : ServerApi {
+class ServerClient(baseUrl: String, code: String) : ServerApi {
     private val base = baseUrl.trim().trimEnd('/')
     private val token = code.filter { it.code in 33..126 } // header-safe
 
@@ -183,6 +197,26 @@ class ServerClient(baseUrl: String, code: String, private val piece: Int = Paral
 
     override fun setPaused(id: String, paused: Boolean): ServerJob =
         job(call("POST", "/jobs/${enc(id)}/" + (if (paused) "pause" else "resume"), "{}", QUICK_READ_MS))
+
+    override fun schedules(): List<ServerSchedule> =
+        (call("GET", "/schedules", null, QUICK_READ_MS)["schedules"] as? List<*>).orEmpty()
+            .mapNotNull { item -> (item as? Map<*, *>)?.let { ServerSchedule.fromJson(it) } }
+
+    override fun createSchedule(request: ScheduleRequest): ServerSchedule =
+        schedule(call("POST", "/schedules", request.toJson(), WAKE_READ_MS))
+
+    override fun setScheduleOn(id: String, on: Boolean): ServerSchedule =
+        schedule(call("POST", "/schedules/${enc(id)}/" + (if (on) "on" else "off"), "{}", QUICK_READ_MS))
+
+    override fun takeSchedule(id: String, owner: String): ServerSchedule =
+        schedule(call("POST", "/schedules/${enc(id)}/take", MiniJson.write(linkedMapOf("owner" to owner)), QUICK_READ_MS))
+
+    override fun deleteSchedule(id: String) {
+        call("DELETE", "/schedules/${enc(id)}", null, QUICK_READ_MS)
+    }
+
+    private fun schedule(m: Map<*, *>): ServerSchedule =
+        ServerSchedule.fromJson(m) ?: throw IOException("The server's answer was not understood")
 
     override fun download(id: String, out: OutputStream, from: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
         var offset = from
@@ -236,49 +270,6 @@ class ServerClient(baseUrl: String, code: String, private val piece: Int = Paral
             return DownloadResult(offset, total)
         } finally {
             conn.disconnect()
-        }
-    }
-
-    override fun downloadUpTo(id: String, out: OutputStream, from: Long, until: Long, cancelled: () -> Boolean, progress: (Long) -> Unit): DownloadResult {
-        // a little is quickest over one connection
-        if (until - from < 2L * piece) return download(id, out, from, cancelled, progress)
-        var reached = from
-        return try {
-            val end = ParallelFetch.run(from, until, out, cancelled, { reached = it; progress(it) }, piece) { a, b, stop ->
-                fetchPiece(id, a, b, stop)
-            }
-            DownloadResult(end, until)
-        } catch (e: NoRanges) {
-            download(id, out, reached, cancelled, progress) // a server that only sends whole files
-        }
-    }
-
-    private class NoRanges : IOException("the server ignores ranges")
-
-    /** Exactly the bytes [start, end) of the job's file. */
-    private fun fetchPiece(id: String, start: Long, end: Long, stop: () -> Boolean): ByteArray {
-        val conn = open("GET", "/jobs/${enc(id)}/file", FILE_READ_MS)
-        var whole = false
-        try {
-            conn.setRequestProperty("Range", "bytes=$start-${end - 1}")
-            val status = conn.responseCode
-            if (status == 200) throw NoRanges()
-            if (status != 206) throw failure(conn, status)
-            val data = ByteArray((end - start).toInt())
-            var at = 0
-            conn.inputStream.use { input ->
-                while (at < data.size) {
-                    if (stop()) throw IOException("stopped")
-                    val n = input.read(data, at, minOf(CHUNK, data.size - at))
-                    if (n < 0) throw IOException("the connection ended early")
-                    at += n
-                }
-            }
-            whole = true
-            return data
-        } finally {
-            // a connection that was read to the end stays open for the next piece
-            if (!whole) conn.disconnect()
         }
     }
 

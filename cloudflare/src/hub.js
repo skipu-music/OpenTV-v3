@@ -4,7 +4,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { isPlaylist, ivForSequence, parsePlaylist, pickVariant, sniff, startSequence } from './hls.js';
-import { decide, inBreak, setting, stopDue } from './rules.js';
+import { MAX_SCHEDULES, decide, inBreak, nextWindow, setting, stopDue } from './rules.js';
 import { USER_AGENT } from './shard.js';
 
 const RUNNING = new Set(['starting', 'recording']);
@@ -23,6 +23,9 @@ export function readConfig(env) {
     retentionMs: setting(env, 'RETENTION_HOURS', 72) * 3600_000,
     noDataMs: setting(env, 'NO_DATA_SECONDS', 90, 1) * 1000,
     startTimeoutMs: setting(env, 'START_TIMEOUT_SECONDS', 45, 1) * 1000,
+    // A scheduled recording that gets nothing is tried again, while its time lasts.
+    scheduleRetryMs: setting(env, 'SCHEDULE_RETRY_SECONDS', 120, 1) * 1000,
+    scheduleTries: setting(env, 'SCHEDULE_TRIES', 3, 1),
     // The free plan stores 5 GB in the whole account. Stay a little below it.
     quota: setting(env, 'QUOTA_BYTES', 4_700_000_000),
     minFree: setting(env, 'MIN_FREE_BYTES', 100_000_000),
@@ -34,6 +37,9 @@ export function readConfig(env) {
 const reply = (status, body) => ({ status, body });
 const failure = (status, error, detail) => reply(status, detail ? { error, detail } : { error });
 const noSuchJob = () => failure(404, 'not_found', 'no such job');
+const noSuchSchedule = () => failure(404, 'not_found', 'no such schedule');
+const randomId = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 export class Hub extends DurableObject {
   constructor(ctx, env) {
@@ -46,6 +52,11 @@ export class Hub extends DurableObject {
     this.jobs = new Map(this.sql.exec('SELECT data FROM jobs').toArray().map((r) => {
       const job = JSON.parse(r.data);
       return [job.id, job];
+    }));
+    this.sql.exec('CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    this.schedules = new Map(this.sql.exec('SELECT data FROM schedules').toArray().map((r) => {
+      const s = JSON.parse(r.data);
+      return [s.id, s];
     }));
     this.live = new Map(); // memory only: what is in flight for each job
     this.inAlarm = false;
@@ -83,15 +94,14 @@ export class Hub extends DurableObject {
     return reply(200, this.toJson(job));
   }
 
-  async create({ url, quality, height, name, channelId, plan }) {
+  async create({ url, quality, height, name, channelId, plan }, extra = {}) {
     await this.prune(this.cfg.maxJobs - 1);
     // (no waiting between this check and adding the job, so two requests cannot both get the last place)
     if (this.running().length >= this.cfg.maxRunning) {
       return failure(429, 'busy', `already recording ${this.cfg.maxRunning} channel(s)`);
     }
     if (this.cfg.quota - this.used() < this.cfg.minFree) return failure(507, 'disk_full', 'the server storage is full');
-    const id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const id = randomId();
     const now = Date.now();
     const job = {
       id, name, channelId, quality, height,
@@ -103,6 +113,8 @@ export class Hub extends DurableObject {
       // The stream's address is kept only while the job records, and is never sent back.
       url, mediaUrl: null, mapId: null, nextSeq: -1,
       paused: false, stopReason: null, keepMs: null, lateTrim: false, failDetail: null,
+      // a scheduled recording also ends at a fixed moment, and belongs to the phone that made the schedule
+      scheduleId: extra.scheduleId ?? '', owner: extra.owner ?? '', endAtMs: extra.endAtMs ?? 0,
     };
     this.jobs.set(id, job);
     this.save(job);
@@ -173,11 +185,184 @@ export class Hub extends DurableObject {
     });
   }
 
+  // ---- daily schedules -----------------------------------------------------------------------------------
+
+  listSchedules() {
+    this.wake();
+    const all = [...this.schedules.values()].sort((a, b) => a.startMinute - b.startMinute || a.createdAtMs - b.createdAtMs);
+    return { schedules: all.map((s) => this.toSchedule(s)) };
+  }
+
+  async createSchedule(req) {
+    if (this.schedules.size >= MAX_SCHEDULES) {
+      return failure(429, 'too_many_schedules', `there can be ${MAX_SCHEDULES} schedules at most`);
+    }
+    const s = {
+      id: randomId(), ...req, enabled: true, createdAtMs: Date.now(),
+      runsLeft: req.days > 0 ? req.days : null,
+      window: null, doneStartMs: 0, lastStartMs: 0, lastNote: null,
+    };
+    this.schedules.set(s.id, s);
+    this.saveSchedule(s);
+    await this.arm(Date.now() + 100);
+    return reply(201, this.toSchedule(s));
+  }
+
+  async enableSchedule(id, on) {
+    const s = this.schedules.get(id);
+    if (!s) return noSuchSchedule();
+    s.enabled = on;
+    if (on && s.runsLeft === 0) s.runsLeft = s.days; // a finished "for some days" schedule starts counting again
+    // (a recording that is running now carries on; it is stopped with its own Stop button)
+    if (!on && s.window && !this.isRunning(s.window.jobId)) s.window = null;
+    this.saveSchedule(s);
+    await this.arm(Date.now() + 100);
+    return reply(200, this.toSchedule(s));
+  }
+
+  removeSchedule(id) {
+    if (!this.schedules.delete(id)) return noSuchSchedule();
+    this.sql.exec('DELETE FROM schedules WHERE id = ?', id);
+    return reply(204, null);
+  }
+
+  /** Another install of the app (a new phone, a reinstall) asks for the recordings of this schedule from now on. */
+  takeSchedule(id, owner) {
+    const s = this.schedules.get(id);
+    if (!s) return noSuchSchedule();
+    s.owner = owner;
+    this.saveSchedule(s);
+    for (const job of this.jobs.values()) {
+      if (job.scheduleId === id && !job.deleted) {
+        job.owner = owner;
+        this.save(job);
+      }
+    }
+    return reply(200, this.toSchedule(s));
+  }
+
+  isRunning(jobId) {
+    const job = jobId ? this.find(jobId) : null;
+    return !!job && RUNNING.has(job.state);
+  }
+
+  /** Starts what is due, tries again what gave nothing, and closes the windows that are over. */
+  async runSchedules() {
+    for (const s of [...this.schedules.values()]) {
+      try {
+        if (s.enabled) await this.runSchedule(s);
+      } catch (e) {
+        console.log(`schedule error (${e?.name})`);
+      }
+    }
+  }
+
+  async runSchedule(s) {
+    const now = Date.now();
+    if (!s.window) {
+      const next = nextWindow(s, now);
+      if (!next || next.startMs > now) return;
+      s.window = { ...next, tries: 0, jobId: null, retryAtMs: 0 };
+    }
+    const w = s.window;
+    if (w.jobId) {
+      const job = this.find(w.jobId);
+      if (job && RUNNING.has(job.state)) return;
+      if (job && job.state === 'failed' && this.mayRetry(w)) {
+        s.lastNote = job.detail;
+        await this.destroy(job);
+        w.jobId = null;
+        w.retryAtMs = Date.now() + this.cfg.scheduleRetryMs;
+        this.saveSchedule(s);
+        return;
+      }
+      // done, failed for good, or already brought to the phone and deleted
+      return this.closeWindow(s, job?.state === 'failed' ? job.detail : null);
+    }
+    if (now >= w.endMs) return this.closeWindow(s, s.lastNote || 'The time passed before the recording could start');
+    if (w.retryAtMs > now) return;
+    w.tries++;
+    s.lastStartMs = w.startMs;
+    const urls = [s.url, ...(s.altUrls ?? [])];
+    const url = urls[(w.tries - 1) % urls.length];
+    const r = await this.create(
+      { url, quality: s.quality, height: s.height, name: s.name, channelId: s.channelId, plan: { stopAfterMs: 0, breaks: [] } },
+      { scheduleId: s.id, owner: s.owner, endAtMs: w.endMs },
+    );
+    // (the viewer may have turned it off or deleted it meanwhile)
+    if (!this.schedules.has(s.id)) return;
+    if (r.status === 201) {
+      w.jobId = r.body.id;
+      s.lastNote = null;
+    } else {
+      s.lastNote = r.body.error === 'busy' ? 'Two other recordings were already running' : 'The server storage was full';
+      if (!this.mayRetry(w)) return this.closeWindow(s, s.lastNote);
+      w.retryAtMs = Date.now() + this.cfg.scheduleRetryMs;
+    }
+    this.saveSchedule(s);
+  }
+
+  mayRetry(w) {
+    return w.tries < this.cfg.scheduleTries && Date.now() + this.cfg.scheduleRetryMs < w.endMs;
+  }
+
+  closeWindow(s, note) {
+    s.doneStartMs = s.window.startMs;
+    s.window = null;
+    s.lastNote = note;
+    if (s.runsLeft !== null) {
+      s.runsLeft = Math.max(0, s.runsLeft - 1);
+      if (s.runsLeft === 0) s.enabled = false;
+    }
+    this.saveSchedule(s);
+  }
+
+  /** When the alarm has to look at this schedule next (Infinity: not until something else wakes it). */
+  dueAt(s) {
+    if (!s.enabled) return Infinity;
+    const now = Date.now();
+    const w = s.window;
+    if (w) {
+      if (w.jobId) return this.isRunning(w.jobId) ? Infinity : now;
+      return Math.min(w.retryAtMs || now, w.endMs);
+    }
+    const next = nextWindow(s, now);
+    return next ? Math.max(next.startMs, now) : Infinity;
+  }
+
+  saveSchedule(s) {
+    if (!this.schedules.has(s.id)) return;
+    this.sql.exec('INSERT OR REPLACE INTO schedules (id, data) VALUES (?, ?)', s.id, JSON.stringify(s));
+  }
+
+  toSchedule(s) {
+    // (the stream's address is never sent back)
+    const running = s.window && this.isRunning(s.window.jobId);
+    const next = s.enabled ? (running ? s.window : nextWindow(s, Date.now())) : null;
+    return {
+      id: s.id,
+      owner: s.owner,
+      name: s.name,
+      channelId: s.channelId,
+      startMinute: s.startMinute,
+      endMinute: s.endMinute,
+      tz: s.tz,
+      days: s.days,
+      runsLeft: s.runsLeft,
+      enabled: s.enabled,
+      recording: !!running,
+      nextStartMs: next ? next.startMs : null,
+      lastStartMs: s.lastStartMs || null,
+      lastNote: s.lastNote,
+    };
+  }
+
   // ---- the recording loop --------------------------------------------------------------------------------
 
   async alarm() {
     this.inAlarm = true;
     try {
+      await this.runSchedules();
       let timer;
       await Promise.race([
         Promise.all(this.running().map((job) => this.step(job))),
@@ -216,7 +401,8 @@ export class Hub extends DurableObject {
     rt.nextAt = Date.now() + 3000;
     if (job.stopReason) return;
     const limit = job.stopAfterMs > this.cfg.maxJobMs ? job.stopAfterMs + 60_000 : this.cfg.maxJobMs;
-    if (job.stopAfterMs <= 0 && Date.now() - job.lastBeatMs > this.cfg.awayMs) job.stopReason = 'PHONE_AWAY';
+    if (job.endAtMs && Date.now() >= job.endAtMs) job.stopReason = 'TIMER';
+    else if (job.stopAfterMs <= 0 && !job.endAtMs && Date.now() - job.lastBeatMs > this.cfg.awayMs) job.stopReason = 'PHONE_AWAY';
     else if (job.durationMs >= limit) job.stopReason = 'TIME_LIMIT';
     else if (stopDue(job.stopAfterMs, job.timelineMs)) job.stopReason = 'TIMER';
     if (job.stopReason) return;
@@ -548,10 +734,15 @@ export class Hub extends DurableObject {
 
   /** Makes sure a recording that should be running has its alarm (in case one was ever lost). */
   wake() {
-    if (this.inAlarm || !this.running().length) return;
-    this.ctx.waitUntil(this.ctx.storage.getAlarm().then((at) => {
-      if (at === null || at > Date.now() + 60_000) return this.ctx.storage.setAlarm(Date.now() + 1000);
-    }));
+    if (this.inAlarm) return;
+    if (this.running().length) {
+      this.ctx.waitUntil(this.ctx.storage.getAlarm().then((at) => {
+        if (at === null || at > Date.now() + 60_000) return this.ctx.storage.setAlarm(Date.now() + 1000);
+      }));
+      return;
+    }
+    const due = Math.min(Infinity, ...[...this.schedules.values()].map((s) => this.dueAt(s)));
+    if (due !== Infinity) this.ctx.waitUntil(this.arm(Math.max(due, Date.now() + 1000)));
   }
 
   async arm(at) {
@@ -567,12 +758,15 @@ export class Hub extends DurableObject {
         ? this.runtime(job.id).nextAt
         : (job.endedAtMs || job.createdAtMs) + this.cfg.retentionMs + 1000);
     }
+    for (const s of this.schedules.values()) at = Math.min(at, this.dueAt(s));
     if (at !== Infinity) await this.arm(Math.max(at, Date.now() + 100));
   }
 
   toJson(job) {
     const running = RUNNING.has(job.state);
-    const timed = job.stopAfterMs > 0; // a recording with its own stop time ends then, phone or no phone
+    // a recording with its own stop time ends then, phone or no phone
+    const stopAfterMs = job.endAtMs ? Math.max(1, job.endAtMs - job.createdAtMs) : job.stopAfterMs;
+    const timed = stopAfterMs > 0;
     return {
       id: job.id,
       state: job.state,
@@ -590,7 +784,9 @@ export class Hub extends DurableObject {
       extension: job.extension || 'ts',
       // The file is only ever cut shorter, never rewritten, so what a phone already has stays good.
       fileRev: 0,
-      stopAfterMs: job.stopAfterMs,
+      stopAfterMs,
+      scheduleId: job.scheduleId ?? '',
+      owner: job.owner ?? '',
       elapsedMs: running ? job.timelineMs : 0,
       paused: running && job.paused,
       onBreak: running && inBreak(job.breaks, job.timelineMs),

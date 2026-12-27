@@ -83,6 +83,16 @@ class Prefs(context: Context) {
         get() = sp.getStringSet(K_PAUSED_DOWNLOADS, null)?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet(K_PAUSED_DOWNLOADS, value).apply()
 
+    /** Names this install to the recorder server, so that it brings home only the recordings of its own schedules. */
+    val deviceKey: String
+        get() = sp.getString("device_key", null)
+            ?: java.util.UUID.randomUUID().toString().replace("-", "").also { sp.edit().putString("device_key", it).apply() }
+
+    /** The channels of the schedules made here (see ScheduledChannels). */
+    var scheduledChannels: String?
+        get() = sp.getString("scheduled_channels", null)
+        set(value) = sp.edit().putString("scheduled_channels", value).apply()
+
     /** "Display and text size" (1 = the app's normal size). */
     var displaySize: Float
         get() = sp.getFloat("display_size", 1f)

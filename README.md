@@ -143,13 +143,19 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
   at that time, whether the phone is online or offline. **Without a stop time**, if the phone has not been online for **30 minutes** the server stops by itself
   and keeps what it has; if the phone is back earlier, the recording simply goes on until you stop it. **The file is downloaded while it is being recorded**:
   whenever the phone has internet, the part that is new since last time is added to the file in `Movies/OpenTV` (in slices of 4 MB, resumable, also from a later
-  app start; a larger part is fetched over four connections at once, `record/ParallelFetch.kt`; after being offline it carries on from where it stopped; a half-finished file is visible in `Movies/OpenTV` meanwhile). When the recording ends
+  app start; after being offline it carries on from where it stopped; a half-finished file is visible in `Movies/OpenTV` meanwhile). When the recording ends
   the rest is fetched and the job is removed from the server. If the server has to rewrite the file (a trim after Stop with a shorter length) the phone starts
   that file again from the beginning (`fileRev`). If the server loses a job for good (the Render server forgets everything when it restarts), the part that
   was already fetched is kept as a normal recording. Logic: `record/ServerTail.kt` (unit-tested). Pending server jobs are listed at the top of **Recordings**
   (retry / discard), and **Recordings -> Server storage** shows how full the server is and deletes one file or all finished ones. If Stop was pressed while the phone was offline and the phone only returns after the server gave up, the file is trimmed to where you stopped.
   The access code is asked once (stored only on the phone, not in the app or this repository). The server address is `recorder-url.txt` (first `https://` line),
   built into the app; empty = the server option is greyed out.
+- **Scheduled server recording** (Settings -> Server recording -> Scheduled recording; needs the Cloudflare server): pick a channel, a start and an end time,
+  and every day or a number of days. The server starts and ends the recording by itself, also with the phone off. When the app is on screen it asks the server
+  every minute for recordings its schedules made and saves them like any other server recording (running ones show as recording, with the same controls;
+  nothing is downloaded while the app is closed). A schedule can be turned off or deleted at any time; a recording already running carries on until it is
+  stopped. Times are those of the phone's time zone. The server keeps the channel address, times, time zone and a random install number while the schedule
+  exists. Logic: `record/Schedules.kt` (unit-tested), `ui/ScheduleScreen.kt`, `cloudflare/src/hub.js`.
 - Home -> **Recordings** lists them (channel, date, length, size; delete with confirmation). Tapping one opens the **clean full-screen player**: landscape,
   immersive, no data readout, no LIVE/quality badges, no pills. Tap shows the controls (play/pause, +-10 s, seek bar, picture-in-picture, screen size),
   double-tap the left/right half skips 10 s, and they fade out after a few seconds. Back leaves the recording.

@@ -62,8 +62,7 @@ class ServerTail(
         var done = offset
         try {
             store.open(rec, append = offset > 0L).use { out ->
-                val until = minOf(sj.bytes, offset + SLICE_BYTES)
-                api.downloadUpTo(p.id, out, offset, until, { cancelled() || !mayFetch(p.id) || done - offset >= SLICE_BYTES }) { d ->
+                api.download(p.id, out, offset, { cancelled() || !mayFetch(p.id) || done - offset >= SLICE_BYTES }) { d ->
                     done = d
                     onProgress(d, sj.bytes)
                 }

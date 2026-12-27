@@ -93,6 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppVisibleChanged(visible: Boolean) {
         appVisible = visible
+        recorder.onScreen(visible)
         // The viewer may have switched "Display over other apps" on (or off) in Android's settings meanwhile.
         if (visible) {
             overlayGranted = floating.canDraw()

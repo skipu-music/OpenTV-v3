@@ -1,7 +1,7 @@
 // OpenTV recorder on Cloudflare Workers: the front door. It checks the access code, passes requests on to the Hub
 // and sends files. The protocol is the one in server/README.md.
 
-import { ApiError, fileName, mimeOf, parsePlan, parseRange, setting } from './rules.js';
+import { ApiError, fileName, isOwner, mimeOf, parsePlan, parseRange, parseSchedule, setting } from './rules.js';
 
 export { Hub } from './hub.js';
 export { Shard } from './shard.js';
@@ -12,6 +12,8 @@ const ID = '([A-Za-z0-9_-]{16,64})';
 const R_JOB = new RegExp(`^/jobs/${ID}$`);
 const R_ACTION = new RegExp(`^/jobs/${ID}/(stop|pause|resume)$`);
 const R_FILE = new RegExp(`^/jobs/${ID}/file$`);
+const R_SCHEDULE = new RegExp(`^/schedules/${ID}$`);
+const R_SCHEDULE_ACTION = new RegExp(`^/schedules/${ID}/(on|off|take)$`);
 const QUALITIES = new Set(['SAME', 'BEST', 'SAVER']);
 
 const failures = new Map(); // wrong codes per address (kept in memory: a brake, not a wall)
@@ -129,7 +131,32 @@ async function handle(request, env, ctx) {
     if (method === 'GET') return json(200, await hub.list());
     return answer(await hub.create(jobRequest(await readJson(request, true))));
   }
-  let m = R_FILE.exec(path);
+  if (path === '/schedules') {
+    only('GET', 'POST');
+    if (method === 'GET') return json(200, await hub.listSchedules());
+    const body = await readJson(request, true);
+    const { url, quality, height, name, channelId } = jobRequest({ ...body, stopAfterMs: 0, breaks: [] });
+    // the channel's other addresses, tried in turn when the first gives nothing
+    const spare = body.altUrls ?? [];
+    if (!Array.isArray(spare) || spare.length > 3) throw new ApiError(400, 'bad_request', 'altUrls must be a list of at most 3 addresses');
+    const altUrls = spare.map((address) => jobRequest({ url: address }).url);
+    return answer(await hub.createSchedule({ url, altUrls, quality, height, name, channelId, ...parseSchedule(body) }));
+  }
+  let m = R_SCHEDULE.exec(path);
+  if (m) {
+    only('DELETE');
+    return answer(await hub.removeSchedule(m[1]));
+  }
+  m = R_SCHEDULE_ACTION.exec(path);
+  if (m) {
+    only('POST');
+    const [, id, action] = m;
+    if (action !== 'take') return answer(await hub.enableSchedule(id, action === 'on'));
+    const { owner } = await readJson(request, true);
+    if (!isOwner(owner)) throw new ApiError(400, 'bad_request', 'owner is missing');
+    return answer(await hub.takeSchedule(id, owner));
+  }
+  m = R_FILE.exec(path);
   if (m) {
     only('GET', 'HEAD');
     return sendFile(request, env, ctx, hub, m[1]);

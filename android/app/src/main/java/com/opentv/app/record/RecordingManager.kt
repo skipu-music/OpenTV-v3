@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Collections
+import java.util.TimeZone
 
 /** Where a recording is made. */
 enum class RecordMode {
@@ -141,6 +142,12 @@ class RecordingManager(context: Context) {
 
     /** Recordings made on the server that are not on the phone yet. */
     var serverJobs by mutableStateOf(pendingList); private set
+
+    /** The daily recordings the server makes by itself, as it last reported them; null until asked. */
+    var schedules by mutableStateOf<List<ServerSchedule>?>(null); private set
+
+    private var scheduledChannels = ScheduledChannels.decode(prefs.scheduledChannels)
+    private var watching: Job? = null
 
     /** The setting "download on Wi-Fi only" (only about the download while the server records). */
     var wifiOnlyDownload by mutableStateOf(prefs.wifiOnlyDownload); private set
@@ -350,6 +357,133 @@ class RecordingManager(context: Context) {
     /** Picks up unfinished business after the app was opened: server recordings still running or to be downloaded. */
     fun resume() {
         startSync()
+    }
+
+    // ---- daily recordings the server makes by itself --------------------------------------------------------------
+    /** This install's name on the server: it brings home the recordings of the schedules that carry it. */
+    val deviceKey: String get() = prefs.deviceKey
+
+    /** The app came on screen or left it. While it is on screen, look for recordings that schedules have made. */
+    fun onScreen(visible: Boolean) {
+        watching?.cancel()
+        watching = if (!visible) {
+            null
+        } else {
+            scope.launch {
+                while (true) {
+                    val online = hasInternet()
+                    if (online) pickUpScheduled()
+                    delay(if (online) LOOK_EVERY_MS else LOOK_OFFLINE_MS)
+                }
+            }
+        }
+    }
+
+    /**
+     * Main thread. Puts what the schedules recorded (or are recording right now) into the list of server recordings;
+     * from there it is shown, downloaded and controlled like any other.
+     */
+    private suspend fun pickUpScheduled() {
+        if (scheduledChannels.isEmpty()) return
+        val api = serverApi() ?: return
+        val jobs = withContext(Dispatchers.IO) {
+            try {
+                api.list()
+            } catch (e: Exception) {
+                null // not reachable now: looked at again in a moment
+            }
+        } ?: return
+        val known = HashSet<String>()
+        snapshot().forEach { known.add(it.id) }
+        known.addAll(liveJobIds())
+        synchronized(discarded) { known.addAll(discarded) }
+        val found = ScheduleRules.toPickUp(jobs, prefs.deviceKey, known)
+        if (found.isNotEmpty()) {
+            changePending { list ->
+                list + found.filter { job -> list.none { it.id == job.id } }.map { ScheduleRules.pending(it, scheduledChannels) }
+            }
+        }
+        startSync()
+    }
+
+    /** Asks the server something for the schedules: the answer, or a sentence saying what did not work. */
+    private suspend fun <T : Any> askServer(question: (ServerApi) -> T): Pair<T?, String?> = withContext(Dispatchers.IO) {
+        val api = serverApi()
+        if (api == null) {
+            Pair(null, "The server is not set up")
+        } else {
+            try {
+                Pair(question(api), null)
+            } catch (e: ServerException) {
+                Pair(null, ScheduleRules.message(e))
+            } catch (e: IOException) {
+                Pair(null, "Could not reach the server. Check the internet and try again")
+            }
+        }
+    }
+
+    /** Fills [schedules]. Returns null, or what did not work. */
+    suspend fun loadSchedules(): String? {
+        val (list, problem) = askServer { it.schedules() }
+        if (list != null) schedules = list
+        return problem
+    }
+
+    suspend fun addSchedule(channel: Channel, startMinute: Int, endMinute: Int, days: Int): String? {
+        val request = ScheduleRequest(
+            owner = prefs.deviceKey,
+            urls = channel.streams.map { it.url }.take(4),
+            quality = qualityName(),
+            height = SCHEDULE_HEIGHT,
+            name = channel.name,
+            channelId = channel.id,
+            startMinute = startMinute,
+            endMinute = endMinute,
+            timeZone = TimeZone.getDefault().id,
+            days = days,
+        )
+        if (request.urls.isEmpty()) return "This channel has no address to record"
+        val (made, problem) = askServer { it.createSchedule(request) }
+        if (made == null) return problem
+        remember(ScheduledChannel(made.id, channel.id, channel.cc, channel.name, channel.logo))
+        schedules = schedules.orEmpty() + made
+        loadSchedules()
+        return null
+    }
+
+    suspend fun setScheduleOn(id: String, on: Boolean): String? {
+        val (_, problem) = askServer { it.setScheduleOn(id, on) }
+        loadSchedules()
+        return problem
+    }
+
+    suspend fun deleteSchedule(id: String): String? {
+        val (_, problem) = askServer { it.deleteSchedule(id) }
+        loadSchedules()
+        return problem
+    }
+
+    /** A schedule made by another install (a reinstalled app, the preview app): bring its recordings here from now on. */
+    suspend fun takeSchedule(schedule: ServerSchedule): String? {
+        val (taken, problem) = askServer { it.takeSchedule(schedule.id, prefs.deviceKey) }
+        if (taken == null) return problem
+        if (scheduledChannels.none { it.scheduleId == taken.id }) {
+            remember(ScheduledChannel(taken.id, taken.channelId, "", taken.name, ""))
+        }
+        loadSchedules()
+        pickUpScheduled()
+        return null
+    }
+
+    private fun remember(channel: ScheduledChannel) {
+        scheduledChannels = ScheduledChannels.add(scheduledChannels, channel)
+        prefs.scheduledChannels = ScheduledChannels.encode(scheduledChannels)
+    }
+
+    private fun qualityName(): String = when (quality) {
+        RecordQuality.SAME_AS_PLAYING -> "SAME"
+        RecordQuality.BEST -> "BEST"
+        RecordQuality.DATA_SAVER -> "SAVER"
     }
 
     // ---- the server's access code -----------------------------------------------------------------------------
@@ -602,11 +736,7 @@ class RecordingManager(context: Context) {
             { s.pausedWanted },
             serverTail(api, s),
         )
-        val name = when (quality) {
-            RecordQuality.SAME_AS_PLAYING -> "SAME"
-            RecordQuality.BEST -> "BEST"
-            RecordQuality.DATA_SAVER -> "SAVER"
-        }
+        val name = qualityName()
         return try {
             worker.run(ServerRequest(r.url, name, r.playingHeight, r.channelName, r.channelId, r.plan), r.startedAtMs, r.adopt)
         } catch (e: Exception) {
@@ -978,6 +1108,11 @@ class RecordingManager(context: Context) {
         private const val NOTICE_FRESH_MS = 60_000L
         private const val PROGRESS_EVERY_MS = 500L
         private const val DOWNLOAD_WAKE_MS = 3 * 3_600_000L
+        private const val LOOK_EVERY_MS = 60_000L
+        private const val LOOK_OFFLINE_MS = 5_000L
+
+        /** "Same as playing" has no player to look at for a schedule: take the quality nearest to this. */
+        private const val SCHEDULE_HEIGHT = 720
         private const val WAITING_TEXT = "Waiting for the internet"
         private const val LOST_TEXT = "The server no longer has this recording"
     }

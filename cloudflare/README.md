@@ -35,6 +35,24 @@ No keep-alive pings are needed.
 - `src/shard.js` stores the video: each Shard object downloads pieces, keeps up to 800 MB, and streams them back.
 - `src/hls.js` and `src/rules.js` follow the phone recorder and the Python server.
 
+## Daily schedules (this server only)
+
+The server can start and end a recording by itself at the same time every day, with the phone off. The Render server in
+`server/` does not have this; the app then says that the server has to be updated.
+
+| Request | What it does |
+|---|---|
+| `GET /schedules` | the list (channel addresses are never sent back) |
+| `POST /schedules` | make one: `owner`, `url`, `altUrls` (up to 3), `name`, `channelId`, `quality`, `height`, `startMinute`, `endMinute` (minutes of the day), `tz` (such as `Asia/Dhaka`), `days` (0 = every day) |
+| `POST /schedules/{id}/on`, `/off` | turn it on or off (a recording already running is not stopped) |
+| `POST /schedules/{id}/take` | `owner`: another install of the app brings its recordings home from now on |
+| `DELETE /schedules/{id}` | remove it |
+
+Its recordings are ordinary jobs with `scheduleId` and `owner`. They end at the schedule's end time, not when the phone
+is away. A channel that gives nothing is tried again (`SCHEDULE_TRIES` 3, every `SCHEDULE_RETRY_SECONDS` 120) with its
+next address. One recording is 6 hours at most, there are 10 schedules at most, and the limit of 2 running jobs
+includes scheduled ones.
+
 ## Free plan limits that matter
 
 | What | Limit | What it means here |
@@ -54,7 +72,7 @@ DRM-protected channels, DASH, and endless single-file streams. The app says so; 
 
 `MAX_RUNNING` 2, `MAX_JOBS` 30, `RETENTION_HOURS` 72, `AWAY_LIMIT_SECONDS` 1800, `MAX_JOB_SECONDS` 21600,
 `NO_DATA_SECONDS` 90, `START_TIMEOUT_SECONDS` 45, `QUOTA_BYTES`, `MIN_FREE_BYTES`, `SHARD_LIMIT_BYTES`,
-`DOWNLOAD_CAP_BYTES`.
+`DOWNLOAD_CAP_BYTES`, `SCHEDULE_TRIES` 3, `SCHEDULE_RETRY_SECONDS` 120.
 
 ## Tests
 

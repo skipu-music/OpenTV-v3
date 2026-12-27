@@ -17,10 +17,10 @@ class ServerClientTest {
     private lateinit var server: LoopbackWebServer
     private lateinit var base: String
     private val file = ByteArray(5000) { (it % 251).toByte() }
-    private val seen: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
-    private val auth: MutableList<String?> = java.util.Collections.synchronizedList(ArrayList())
+    private val seen = ArrayList<String>()
+    private val auth = ArrayList<String?>()
     private val bodies = ArrayList<String>()
-    private val ranges: MutableList<String?> = java.util.Collections.synchronizedList(ArrayList())
+    private val ranges = ArrayList<String?>()
     private var honourRange = true
     private var fileStatus = 200
     private var cap = Int.MAX_VALUE
@@ -34,6 +34,8 @@ class ServerClientTest {
     }
 
     private val jobJson = """{"id":"abc123","state":"recording","reason":null,"detail":null,"name":"Zee Bangla","channelId":"z.in","createdAtMs":1,"startedAtMs":2,"endedAtMs":null,"durationMs":15000,"bytes":4096,"awayLimitMs":1800000,"awayLeftMs":1790000,"extension":"ts"}"""
+
+    private val scheduleJson = """{"id":"sch1","owner":"phone-0001","name":"News","channelId":"n.bd","startMinute":1200,"endMinute":1260,"tz":"Asia/Dhaka","days":3,"runsLeft":2,"enabled":true,"recording":false,"nextStartMs":5,"lastStartMs":null,"lastNote":null}"""
 
     @Before
     fun start() {
@@ -59,6 +61,10 @@ class ServerClientTest {
                     else -> send(ex, 201, jobJson)
                 }
                 path == "/jobs/abc123" && ex.requestMethod == "GET" -> send(ex, 200, jobJson)
+                path == "/schedules" && ex.requestMethod == "GET" -> send(ex, 200, """{"schedules":[$scheduleJson]}""")
+                path == "/schedules" && ex.requestMethod == "POST" -> send(ex, 201, scheduleJson)
+                path == "/schedules/sch1/off" || path == "/schedules/sch1/take" -> send(ex, 200, scheduleJson)
+                path == "/schedules/sch1" && ex.requestMethod == "DELETE" -> sendBytes(ex, 204, ByteArray(0), "application/json")
                 path == "/jobs/abc123/stop" -> send(ex, 200, jobJson.replace("\"recording\"", "\"done\"").replace("\"reason\":null", "\"reason\":\"USER\"").replace("\"awayLeftMs\":1790000", "\"awayLeftMs\":null"))
                 path == "/jobs/abc123" && ex.requestMethod == "DELETE" -> send(ex, 200, "{}")
                 path == "/jobs/abc123/pause" -> send(ex, 200, jobJson.replace("\"extension\":\"ts\"", "\"extension\":\"ts\",\"stopAfterMs\":0,\"elapsedMs\":9000,\"paused\":true,\"onBreak\":false"))
@@ -66,7 +72,7 @@ class ServerClientTest {
                 path == "/jobs/abc123/file" -> {
                     val h = ex.requestHeaders.getFirst("Range")
                     ranges += h
-                    val m = Regex("bytes=(\\d+)-(\\d*)").find(h ?: "")
+                    val m = Regex("bytes=(\\d+)-").find(h ?: "")
                     when {
                         fileStatus != 200 -> send(ex, fileStatus, """{"error":"still_recording"}""")
                         m != null && honourRange -> {
@@ -75,8 +81,7 @@ class ServerClientTest {
                                 ex.responseHeaders.add("Content-Range", "bytes */${file.size}")
                                 send(ex, 416, """{"error":"range_not_satisfiable"}""")
                             } else {
-                                val asked = m.groupValues[2].toIntOrNull()?.let { it + 1 } ?: file.size
-                                val to = minOf(file.size.toLong(), from.toLong() + cap, asked.toLong()).toInt()
+                                val to = minOf(file.size.toLong(), from.toLong() + cap).toInt()
                                 ex.responseHeaders.add("Content-Range", "bytes $from-${to - 1}/${file.size}")
                                 sendBytes(ex, 206, file.copyOfRange(from, to), "video/mp2t")
                             }
@@ -370,27 +375,29 @@ class ServerClientTest {
         assertEquals(1, ranges.size)
     }
 
-    @Test fun aBigGapIsBroughtInPiecesSideBySideAndWrittenInOrder() {
-        val out = ByteArrayOutputStream()
-        val marks = ArrayList<Long>()
-        val result = ServerClient(base, "secretcode", piece = 1000).downloadUpTo("abc123", out, 1234L, 4321L, { false }) { marks += it }
-        assertArrayEquals(file.copyOfRange(1234, 4321), out.toByteArray())
-        assertEquals(4321L, result.endOffset)
-        assertEquals(listOf("bytes=1234-2233", "bytes=2234-3233", "bytes=3234-4233", "bytes=4234-4320"), ranges.sortedBy { it })
-        assertEquals(listOf(2234L, 3234L, 4234L, 4321L), marks)
-    }
+    @Test
+    fun schedulesAreMadeListedSwitchedTakenAndDeleted() {
+        val client = ServerClient(base, "secretcode")
+        val made = client.createSchedule(
+            ScheduleRequest("phone-0001", listOf("http://tv/a.m3u8", "http://tv/b.m3u8"), "SAME", 720, "News", "n.bd", 1200, 1260, "Asia/Dhaka", 3),
+        )
+        assertEquals("sch1", made.id)
+        assertEquals(2, made.runsLeft)
+        assertEquals(null, made.lastNote)
+        val sent = MiniJson.parse(bodies.last()) as Map<*, *>
+        assertEquals("http://tv/a.m3u8", sent["url"])
+        assertEquals(listOf("http://tv/b.m3u8"), sent["altUrls"])
+        assertEquals("Asia/Dhaka", sent["tz"])
+        assertEquals(1200L, sent.jsonLong("startMinute"))
 
-    @Test fun aLittleIsBroughtOverOneConnection() {
-        val out = ByteArrayOutputStream()
-        ServerClient(base, "secretcode", piece = 4000).downloadUpTo("abc123", out, 0L, 5000L, { false }) {}
-        assertArrayEquals(file, out.toByteArray())
-        assertEquals(listOf<String?>(null), ranges)
-    }
-
-    @Test fun aServerThatIgnoresRangesStillGivesTheWholeFile() {
-        honourRange = false
-        val out = ByteArrayOutputStream()
-        ServerClient(base, "secretcode", piece = 1000).downloadUpTo("abc123", out, 0L, 5000L, { false }) {}
-        assertArrayEquals(file, out.toByteArray())
+        assertEquals(listOf("sch1"), client.schedules().map { it.id })
+        client.setScheduleOn("sch1", false)
+        client.takeSchedule("sch1", "phone-0002")
+        assertEquals("""{"owner":"phone-0002"}""", bodies.last())
+        client.deleteSchedule("sch1")
+        assertEquals(
+            listOf("POST /schedules", "GET /schedules", "POST /schedules/sch1/off", "POST /schedules/sch1/take", "DELETE /schedules/sch1"),
+            seen.takeLast(5),
+        )
     }
 }
