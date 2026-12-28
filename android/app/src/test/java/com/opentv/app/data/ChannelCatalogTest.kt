@@ -29,16 +29,17 @@ class ChannelCatalogTest {
         assertFalse(ChannelPolicy.isOffered("FR", emptyList()))
     }
 
-    @Test fun deadChannelsAreHiddenAndComeBackWhenTheyAreNotListedAnyMore() {
-        val hidden = CatalogFilter.visible(entries, setOf("CNN.us", "Fox.au"))
-        assertEquals(entries.size - 2, hidden.size)
-        assertTrue(hidden.none { it.ref.id == "CNN.us" || it.ref.id == "Fox.au" })
-        // a later list without them: back
-        assertEquals(entries, CatalogFilter.visible(entries, emptySet()))
+    @Test fun listedChannelsAreMarkedNotRemoved() {
+        val marks = StreamStatus.marks(setOf("CNN.us", "Fox.au"), entries.size)
+        assertEquals(setOf("CNN.us", "Fox.au"), marks)
+        // still offered, counted and found
+        assertTrue(CatalogFilter.search(entries, "CNN").any { it.id == "CNN.us" })
+        // a later list without them: no mark
+        assertTrue(StreamStatus.marks(emptySet(), entries.size).isEmpty())
     }
 
-    @Test fun anUnknownIdOnTheDeadListChangesNothing() {
-        assertEquals(entries, CatalogFilter.visible(entries, setOf("Nobody.xx")))
+    @Test fun aListThatNamesNearlyEverythingMarksNothing() {
+        assertTrue(StreamStatus.marks(entries.mapTo(HashSet()) { it.ref.id }, entries.size).isEmpty())
     }
 
     @Test fun keepOnlyKeepsWhatIsStillVisible() {
@@ -87,11 +88,6 @@ class ChannelCatalogTest {
         assertEquals(listOf("BD", "IN", "US", "PK"), list.map { it.code })
         assertEquals(listOf(2, 2, 1, 1), list.map { it.count })
         assertEquals("Bangladesh", list[0].name)
-    }
-
-    @Test fun aCountryWithNoWorkingChannelDisappears() {
-        val visible = CatalogFilter.visible(entries, setOf("Geo.pk"))
-        assertEquals(listOf("BD", "IN", "US"), CatalogFilter.countries(visible, emptyMap()).map { it.code })
     }
 
     @Test fun genresAreCountedOverTheWholeOfferBiggestFirst() {

@@ -17,11 +17,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Which channels do not work right now. A GitHub job tests every stream every few hours and publishes the list of
+ * Which channels did not play in the last check. A GitHub job tests every stream every few hours and publishes the list of
  * dead channels (see [StreamStatus]); this class downloads it each time the app opens (also when the app comes back
  * to the screen and when the internet comes back), keeps the last copy on the phone and exposes the ids in [dead].
- * Channels on the list are hidden; once a later list no longer has them they are shown again. With no list at all
- * (a new install without internet) nothing is hidden.
+ * Channels on the list are marked "may be off"; once a later list no longer has them the mark goes. With no list at all
+ * (a new install without internet) nothing is marked.
  */
 class StreamHealth(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext

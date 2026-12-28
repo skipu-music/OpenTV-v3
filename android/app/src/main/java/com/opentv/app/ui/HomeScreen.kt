@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -384,7 +385,10 @@ private fun Hero(vm: MainViewModel, recents: List<ChannelRef>, favorites: List<C
             }
         }
         if (ref != null) {
-            ChannelLogo(ref, showLogo, Modifier.size(104.dp), shape = RoundedCornerShape(20.dp), contentPadding = 12.dp)
+            Box {
+                ChannelLogo(ref, showLogo, Modifier.size(104.dp), shape = RoundedCornerShape(20.dp), contentPadding = 12.dp)
+                if (ref.id != playing?.id && ref.id in LocalMaybeOff.current) MaybeOffBadge(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp))
+            }
         } else {
             DefaultLogo(Modifier.size(112.dp))
         }

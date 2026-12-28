@@ -55,7 +55,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val playback = PlaybackManager(app, prefs, library, repo, viewModelScope)
     val updater = UpdateManager(app, prefs, viewModelScope)
 
-    /** Which channels do not work right now (a list downloaded from GitHub each time the app opens). */
+    /** Which channels did not play in the last check (a list downloaded from GitHub each time the app opens). */
     val health = StreamHealth(app, viewModelScope)
     private val stats = StatsReporter(app, prefs)
 
@@ -255,27 +255,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val current: Screen get() = stack.last()
 
-    // ---- what the app offers: four countries + the sports of the others, minus the channels that do not work ----
+    // ---- what the app offers: four countries + the sports of the others ----
     private var catalog by mutableStateOf<List<CatalogEntry>>(emptyList())
     private var countryNames by mutableStateOf<Map<String, String>>(emptyMap())
     private var genreNames by mutableStateOf<Map<String, String>>(emptyMap())
 
-    /** The channels to show: the offer without those on the dead list (a list that would hide nearly everything is ignored). */
-    val offer: List<CatalogEntry> by derivedStateOf {
-        val dead = health.dead
-        CatalogFilter.visible(catalog, if (StreamStatus.isPlausible(dead, catalog.size)) dead else emptySet())
-    }
+    /** Every channel the app offers. None is hidden for failing the check: see [maybeOff]. */
+    val offer: List<CatalogEntry> get() = catalog
+
+    /** The channels the last check could not play. They are shown with a mark, as they may well play here. */
+    val maybeOff: Set<String> by derivedStateOf { StreamStatus.marks(health.dead, catalog.size) }
     private val offerIds: Set<String> by derivedStateOf { offer.mapTo(HashSet()) { it.ref.id } }
 
-    /** Bangladesh, India, USA and Pakistan with the number of channels that work. */
+    /** Bangladesh, India, USA and Pakistan with the number of channels of each. */
     val countries: List<Country> by derivedStateOf { CatalogFilter.countries(offer, countryNames) }
 
-    /** The genres that have a working channel, biggest first. */
+    /** The genres that have a channel, biggest first. */
     val genres: List<Genre> by derivedStateOf { CatalogFilter.genres(offer, genreNames) }
 
     val otherSportsCount: Int by derivedStateOf { CatalogFilter.otherSportsCount(offer) }
 
-    /** [list] (favorites, recent ...) without the channels that are not offered or do not work. */
+    /** [list] (favorites, recent ...) without the channels that are not offered any more. */
     fun visible(list: List<ChannelRef>): List<ChannelRef> = if (!dataReady) list else CatalogFilter.keep(list, offerIds)
 
     // The Countries page's choices (the home screen sets them too); remembered between starts.

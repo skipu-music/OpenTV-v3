@@ -15,10 +15,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.opentv.app.ui.AppScale
+import com.opentv.app.ui.LocalMaybeOff
 import com.opentv.app.ui.theme.OpenTvTheme
 
 class MainActivity : ComponentActivity() {
@@ -33,9 +35,11 @@ class MainActivity : ComponentActivity() {
             OpenTvTheme(dark) {
                 AppScale(vm.scaleChoice) {
                     Box(Modifier.fillMaxSize()) {
-                        OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
-                        // above everything, only while a size slider in Settings is being moved
-                        vm.sizeTrial?.let { SizeTrialOverlay(vm, it) }
+                        CompositionLocalProvider(LocalMaybeOff provides vm.maybeOff) {
+                            OpenTvApp(vm, inPip = inPip, onEnterPip = { enterPip() })
+                            // above everything, only while a size slider in Settings is being moved
+                            vm.sizeTrial?.let { SizeTrialOverlay(vm, it) }
+                        }
                     }
                 }
             }

@@ -53,15 +53,15 @@ and *World sports*. Tapping the chosen country again shows all countries.
 **Size** – the app's 100% is a little smaller than the phone's own size (`ScaleRule.BASE_DISPLAY`). Settings has "Display size" and "Text size" sliders; while one
 is moved, the Countries page is shown at that size with the slider floating over it (`ui/SizeTrialOverlay.kt`).
 
-**Only channels that work** – a scheduled GitHub job (`.github/workflows/check-streams.yml`, every 3 hours, also runnable by hand from the Actions tab) runs
+**Channels that may be off** – a scheduled GitHub job (`.github/workflows/check-streams.yml`, every 3 hours, also runnable by hand from the Actions tab) runs
 `scripts/check-streams.mjs`, which tests **only the channels the app offers** (the four countries and the other countries' sports channels, see
 `scripts/stream-probe.mjs`: it reads the playlist, then the newest segment) and publishes the ids that do not work as `stream-status.txt` on the orphan branch
 `status`. The app downloads that file (`https://raw.githubusercontent.com/<repo>/status/stream-status.txt`, set as `STATUS_URL` in `app/build.gradle.kts`) every
-time it opens and hides the listed channels (`data/StreamHealth.kt`); the next run no longer lists a channel that works again, so it returns by itself. Honest
-details: a channel that answers 401/403/451 is only *restricted for the GitHub runner's country* and stays visible; a channel is listed only when it is really
-gone (404, 5xx, timeout, an empty or HTML answer); when more than 90 % look dead the check itself probably failed (exit code 2) and nothing is published, so
-the previous list stays in use. The first start (or offline, or a failed download) shows every offered channel. GitHub disables scheduled workflows in a
-repository with no activity for 60 days; run the workflow once by hand to wake it up.
+time it opens and marks the listed channels "May be off" (`data/StreamHealth.kt`); **no channel is hidden**, because the check runs from GitHub's servers, far from
+the viewer, and can be wrong (region-locked or data-centre-blocked streams, short outages). The next run no longer lists a channel that works again, so the mark
+goes by itself. Details: a channel that answers 401/403/451 is only *restricted for the GitHub runner's country* and is not listed; a channel is listed when the
+runner gets 404, 5xx, a timeout, or an empty or HTML answer; when more than 90 % look dead the check itself probably failed (exit code 2) and nothing is published,
+so the previous list stays in use. GitHub disables scheduled workflows in a repository with no activity for 60 days; run the workflow once by hand to wake it up.
 
 **Player layout** – like the web version: tapping a channel opens the player *inline* (portrait): the video on top and the channel
 list (with a Filter box, logos and stars) underneath, scrolled to the channel that is playing. The full-screen button in the video's

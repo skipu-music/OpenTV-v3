@@ -79,7 +79,7 @@ class ChannelRepository(private val context: Context) {
 
     /**
      * What the app offers (see [ChannelPolicy]): every channel of the four countries, plus the sports channels of all
-     * other countries. Which of them work right now is decided later ([CatalogFilter.visible]).
+     * other countries. Which of them failed the last check is marked later ([StreamStatus.marks]).
      */
     suspend fun catalog(): List<CatalogEntry> = catalogCache ?: withContext<List<CatalogEntry>>(Dispatchers.IO) {
         val out = ArrayList<CatalogEntry>()

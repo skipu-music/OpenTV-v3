@@ -1316,6 +1316,7 @@ private fun StripTile(ref: ChannelRef, playing: Boolean, showLogo: Boolean, onCl
                 background = Color.White,
                 contentPadding = 8.dp,
             )
+            if (!playing && ref.id in LocalMaybeOff.current) MaybeOffBadge(Modifier.align(Alignment.BottomCenter))
         }
         Text(
             ref.name,

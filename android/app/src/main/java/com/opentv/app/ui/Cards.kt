@@ -1,5 +1,8 @@
 package com.opentv.app.ui
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.animation.core.animateFloatAsState
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -122,7 +125,11 @@ fun ChannelCard(
                     Icon(Icons.Filled.Star, contentDescription = "Favorite", modifier = Modifier.size(13.dp), tint = FavoriteGold)
                 }
             }
-            if (isPlaying) LiveBadge(Modifier.align(Alignment.BottomStart).padding(5.dp))
+            if (isPlaying) {
+                LiveBadge(Modifier.align(Alignment.BottomStart).padding(5.dp))
+            } else if (ref.id in LocalMaybeOff.current) {
+                MaybeOffBadge(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp))
+            }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -254,4 +261,20 @@ fun AppTabBar(selected: Tab?, recording: Boolean, onSelect: (Tab) -> Unit) {
             }
         }
     }
+}
+
+/** Ids of the channels the last check could not play. They stay in every list, with a [MaybeOffBadge]. */
+val LocalMaybeOff = compositionLocalOf<Set<String>> { emptySet() }
+
+@Composable
+fun MaybeOffBadge(modifier: Modifier = Modifier) {
+    Text(
+        "May be off",
+        modifier.background(Color.Black.copy(alpha = 0.72f), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = Color(0xFFFFD27A),
+        fontSize = 9.sp,
+        lineHeight = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+    )
 }

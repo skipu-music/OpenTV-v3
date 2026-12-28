@@ -53,9 +53,9 @@ object ChannelPolicy {
 }
 
 /**
- * The list of channels whose streams do not work, made every few hours by a GitHub job (scripts/check-streams.mjs) and
- * downloaded by the app each time it opens. The channels on it are hidden; once a later run no longer lists a channel, it
- * is back. Text format (one id per line, so the app needs no JSON for it):
+ * The list of channels whose streams did not play in the last check, made every few hours by a GitHub job (scripts/check-streams.mjs) and
+ * downloaded by the app each time it opens. The check runs far from the viewer and can be wrong, so the channels on it
+ * stay in every list and only carry a mark; once a later run no longer lists a channel, the mark goes. Text format (one id per line, so the app needs no JSON for it):
  *
  *     OPENTV-STREAM-STATUS 1
  *     generated=2026-12-19T03:00:00Z
@@ -68,7 +68,7 @@ object ChannelPolicy {
 object StreamStatus {
     const val MAGIC = "OPENTV-STREAM-STATUS 1"
 
-    /** The channel ids listed as dead, or null when [text] is not in this format (then nothing is hidden). */
+    /** The channel ids listed as dead, or null when [text] is not in this format (then nothing is marked). */
     fun parseDead(text: String): Set<String>? {
         val lines = text.lineSequence().map { it.trim() }.iterator()
         if (!lines.hasNext() || lines.next() != MAGIC) return null
@@ -86,19 +86,18 @@ object StreamStatus {
     }
 
     /**
-     * A list that would hide nearly everything is a failed check, not the truth: it is ignored.
+     * A list that names nearly everything is a failed check, not the truth: it is ignored.
      * [offered] is how many channels the app has.
      */
     fun isPlausible(dead: Set<String>, offered: Int): Boolean = offered <= 0 || dead.size.toLong() * 10 <= offered.toLong() * 9
+
+    /** The ids to mark "may be off": the listed ones, or none when the list cannot be true. */
+    fun marks(dead: Set<String>, offered: Int): Set<String> = if (isPlausible(dead, offered)) dead else emptySet()
 }
 
 /** The rules that turn the offer into the lists on screen (pure, unit-tested). */
 object CatalogFilter {
-    /** The offer without the channels on the dead list. */
-    fun visible(entries: List<CatalogEntry>, dead: Set<String>): List<CatalogEntry> =
-        if (dead.isEmpty()) entries else entries.filter { it.ref.id !in dead }
-
-    /** [refs] (favorites, recent ...) without what is not offered or not working: only ids in [visibleIds] stay. */
+    /** [refs] (favorites, recent ...) without what is not offered any more: only ids in [visibleIds] stay. */
     fun keep(refs: List<ChannelRef>, visibleIds: Set<String>): List<ChannelRef> = refs.filter { it.id in visibleIds }
 
     /** The part of the offer that belongs to [source]. */
