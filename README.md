@@ -151,7 +151,8 @@ whether it was being watched inline, full screen, in the floating (picture-in-pi
   The access code is asked once (stored only on the phone, not in the app or this repository). The server address is `recorder-url.txt` (first `https://` line),
   built into the app; empty = the server option is greyed out.
 - **Scheduled server recording** (Settings -> Server recording -> Scheduled recording; needs the Cloudflare server): pick a channel, a start and an end time,
-  and every day or a number of days. The server starts and ends the recording by itself, also with the phone off. When the app is on screen it asks the server
+  and every day or a number of days. The server starts and ends the recording by itself, also with the phone off; it goes on one minute past the end
+  time, because live streams run behind the clock. When the app is on screen it asks the server
   every minute for recordings its schedules made and saves them like any other server recording (running ones show as recording, with the same controls;
   nothing is downloaded while the app is closed). A schedule can be turned off or deleted at any time; a recording already running carries on until it is
   stopped. Times are those of the phone's time zone. The server keeps the channel address, times, time zone and a random install number while the schedule

@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -100,9 +99,7 @@ fun ServerStorageScreen(vm: MainViewModel) {
 
         val now = storage
         when {
-            now == null && busy -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(40.dp))
-            }
+            now == null && busy -> SkeletonCards(Modifier.padding(16.dp), count = 4)
 
             now == null -> EmptyState(Icons.Filled.CloudOff, "The server cannot be read", "Check the internet, then look again.") {
                 Button(onClick = { scope.launch { load() } }) { Text("Try again") }

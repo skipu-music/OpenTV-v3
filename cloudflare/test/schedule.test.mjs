@@ -40,7 +40,7 @@ let tv;
 let s;
 before(async () => {
   tv = await origin();
-  s = await worker({ SCHEDULE_RETRY_SECONDS: 1, SCHEDULE_TRIES: 2 });
+  s = await worker({ SCHEDULE_RETRY_SECONDS: 1, SCHEDULE_TRIES: 2, SCHEDULE_END_PAD_SECONDS: 5 });
 });
 after(() => {
   s?.stop();
@@ -107,7 +107,9 @@ test('starts by itself, ends at its time, and a one-day schedule is then over', 
   assert.equal(job.owner, 'phone-0001');
   assert.equal(job.name, 'News');
   assert.equal(job.awayLimitMs, 0, 'the phone being away does not stop it');
-  assert.ok(job.stopAfterMs > 30_000 && job.stopAfterMs <= 120_000);
+  assert.ok(job.stopAfterMs > 30_000 && job.stopAfterMs <= 125_000);
+  const endMs = Math.floor(job.createdAtMs / 60_000) * 60_000 + 120_000;
+  assert.ok(job.createdAtMs + job.stopAfterMs >= endMs + 4_000, 'goes on a little after the end time');
   assert.equal((await schedule(x.id)).recording, true);
   const done = await until(() => jobsOf(x.id), (l) => l[0]?.state === 'done', 150_000);
   assert.equal(done[0].reason, 'TIMER');

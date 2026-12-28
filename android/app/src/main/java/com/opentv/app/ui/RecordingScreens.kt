@@ -156,9 +156,8 @@ fun RecordingsScreen(vm: MainViewModel) {
             EmptyState(
                 Icons.Filled.VideoLibrary,
                 "No recordings yet",
-                "While a channel plays, tap the red dot at the bottom of the picture and choose where to record. " +
-                    "Recordings are saved in the Movies/OpenTV folder of your phone, not inside the app, even when the app " +
-                    "is in the background, and you can watch them here later on a clean full screen.",
+                "While a channel plays, tap the red dot and choose phone or server. " +
+                    "Recordings are saved in Movies/OpenTV on your phone.",
                 Modifier.verticalScroll(rememberScrollState()),
             )
         } else {

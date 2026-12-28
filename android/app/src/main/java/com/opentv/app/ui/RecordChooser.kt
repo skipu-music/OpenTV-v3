@@ -127,8 +127,8 @@ fun RecordChooserPanel(
             detail = when {
                 !recorder.serverConfigured -> "Not set up in this app yet."
                 !recorder.hasServerCode -> "Keeps recording even if your phone goes offline. Asks for the access code once."
-                plan.stopAfterMs > 0L -> "Keeps recording until your stop time, even if your phone goes offline. It is saved on your phone whenever it has internet."
-                else -> "Keeps recording even if your phone goes offline (up to 30 minutes). It is saved on your phone whenever it has internet."
+                plan.stopAfterMs > 0L -> "Records until your stop time, even offline. Saved to your phone when it is online."
+                else -> "Goes on up to 30 minutes if your phone is offline. Saved to your phone when it is online."
             },
             enabled = recorder.serverConfigured && !checking && formOk,
             text = text,
@@ -272,7 +272,7 @@ private fun TimerSection(
                 NumberField(stopMinutes, "Minutes", { onStop(stopHours, it) }, text, muted, accent, Modifier.weight(1f))
             }
             Text(
-                "Breaks: nothing is recorded during a break. Times are counted from the moment recording starts, and a break still counts towards the stop time.",
+                "Nothing is recorded during a break. Times count from the start; breaks count towards the stop time.",
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 color = muted,
                 fontSize = 12.sp,

@@ -61,8 +61,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -547,24 +554,49 @@ private fun VideoStage(
         //      swipe left/right = channel, swipe up/down = volume (right) / brightness (left) ----
         Box(Modifier.fillMaxSize().playerGestures(gestures, ignoreTopBottomEdges = fullscreen))
 
-        // ---- status: spinner / error ----
+        // ---- status: loading / error. While a channel is being opened its own logo is shown ----
+        val controlsShown = ui.controlsVisible && !(fullscreen && ui.panel != Panel.None)
+        val opening = if (pm.isLoading && pm.errorMessage == null && pm.recording == null) {
+            pm.tuning ?: pm.channel?.toRef()
+        } else {
+            null
+        }
         if (pm.errorMessage != null) {
             Column(
                 Modifier
                     .align(Alignment.Center)
                     .padding(16.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(pm.errorMessage ?: "", color = Color.White, textAlign = TextAlign.Center)
+                // (the small picture has no room for the icon)
+                if (fullscreen) Icon(Icons.Filled.ErrorOutline, null, Modifier.size(36.dp), Accent)
+                val name = pm.channel?.name
+                if (!controlsShown && name != null) {
+                    Text(name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(pm.errorMessage ?: "", color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { pm.retry() }) { Text("Retry") }
                     if (pm.recording == null && pm.playlist.size > 1) {
                         OutlinedButton(onClick = { pm.step(1) }) { Text("Next channel", color = Color.White) }
                     }
+                }
+            }
+        } else if (opening != null) {
+            // With the controls up the logo sits in the middle button's place (below).
+            if (!controlsShown && ui.hud == null) {
+                Column(
+                    Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ChannelLogo(opening, !pm.dataSaver, Modifier.size(64.dp))
+                    Text(opening.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    CircularProgressIndicator(Modifier.size(24.dp), color = Accent, strokeWidth = 3.dp)
                 }
             }
         } else if (pm.isLoading || pm.isBuffering) {
@@ -575,7 +607,6 @@ private fun VideoStage(
         HudToast(ui.hud, Modifier.align(Alignment.Center))
 
         // ---- controls ----
-        val controlsShown = ui.controlsVisible && !(fullscreen && ui.panel != Panel.None)
         AnimatedVisibility(
             visible = controlsShown,
             enter = fadeIn(),
@@ -636,7 +667,7 @@ private fun VideoStage(
                 // centre transport. It fades out while a toast is showing, so the toast is never drawn
                 // on top of / underneath the play-pause buttons.
                 AnimatedVisibility(
-                    visible = ui.hud == null,
+                    visible = ui.hud == null && pm.errorMessage == null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     // In the small inline picture the transport moves up a little to make room for the rewind bar.
@@ -656,16 +687,23 @@ private fun VideoStage(
                         ) {
                             Icon(Icons.Filled.SkipPrevious, "Previous channel", Modifier.size(side - 18.dp), Color.White)
                         }
-                        IconButton(
-                            onClick = { pm.togglePlay(); ui.poke() },
-                            Modifier.size(middle).background(Accent, CircleShape),
-                        ) {
-                            Icon(
-                                if (pm.playWhenReady) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                if (pm.playWhenReady) "Pause" else "Play",
-                                Modifier.size(middle - 22.dp),
-                                OnAccent,
-                            )
+                        if (opening != null) {
+                            Box(Modifier.size(middle + 8.dp), contentAlignment = Alignment.Center) {
+                                ChannelLogo(opening, !pm.dataSaver, Modifier.size(middle - 8.dp), shape = CircleShape)
+                                CircularProgressIndicator(Modifier.fillMaxSize(), color = Accent, strokeWidth = 3.dp)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { pm.togglePlay(); ui.poke() },
+                                Modifier.size(middle).background(Accent, CircleShape),
+                            ) {
+                                Icon(
+                                    if (pm.playWhenReady) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    if (pm.playWhenReady) "Pause" else "Play",
+                                    Modifier.size(middle - 22.dp),
+                                    OnAccent,
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { pm.step(1); ui.poke() },
@@ -1354,103 +1392,101 @@ internal fun SettingsPanel(
     footer: @Composable ColumnScope.() -> Unit = {},
 ) {
     val pm = vm.playback
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.clap.updateEnabled(true) else onToast(Hud("Allow the microphone to use clap control"))
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
         header()
         if (pm.audioOptions.size > 1) {
-            SectionTitle("Audio", c)
-            OptionRow("Auto", pm.audioOptions.none { it.selected }, c) { pm.selectAudio(null) }
-            pm.audioOptions.forEachIndexed { i, o -> OptionRow(o.label, o.selected, c) { pm.selectAudio(i) } }
+            SettingsGroup("Audio", Icons.AutoMirrored.Filled.VolumeUp, c, glass) {
+                OptionRow("Auto", pm.audioOptions.none { it.selected }, c) { pm.selectAudio(null) }
+                pm.audioOptions.forEachIndexed { i, o -> OptionRow(o.label, o.selected, c) { pm.selectAudio(i) } }
+            }
         }
         if (pm.captionOptions.isNotEmpty()) {
-            SectionTitle("Captions", c)
-            OptionRow("Off", !pm.captionsOn, c) { pm.selectCaption(null) }
-            pm.captionOptions.forEachIndexed { i, o -> OptionRow(o.label, pm.captionsOn && o.selected, c) { pm.selectCaption(i) } }
-        }
-        SectionTitle("Playback", c)
-        SwitchRow("Data saver (max 480p, no logos)", pm.dataSaver, c, glass) { pm.updateDataSaver(it) }
-        SwitchRow("Show data used on the picture", pm.showDataUsage, c, glass) { pm.updateShowDataUsage(it) }
-        SwitchRow("Small floating window", vm.floatingEnabled, c, glass) { vm.updateFloating(it) }
-        if (vm.floatingEnabled && !vm.overlayGranted) {
-            Text(
-                "Switch on \"Display over other apps\" for OpenTV, then come back.",
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = c.accent,
-                fontSize = 12.sp,
-            )
-        }
-        Details(
-            "When you leave this screen the channel goes on in a small window. Leave the app from the small window " +
-                "and it plays on over other apps; leave the app from this big screen and it pauses. " +
-                "Drag the small window anywhere, pinch it with two fingers to make it bigger or smaller, \u2039 \u203A change " +
-                "the channel, tap it to come back, \u2715 stops the channel. Over other apps it needs Android's " +
-                "\"Display over other apps\" switched on for OpenTV.",
-            c,
-        )
-        SectionTitle("Smooth playback", c)
-        listOf(0 to "Off (always at live)", 30 to "30 seconds behind live", 60 to "1 minute behind live", 120 to "2 minutes behind live")
-            .forEach { (sec, label) ->
-                OptionRow(label, pm.bufferCushionSec == sec, c) { pm.updateBufferCushion(sec) }
-            }
-        Details(
-            "Plays a little behind live, so the picture keeps going for a while if the internet drops. " +
-                "How far back is possible depends on the channel.",
-            c,
-        )
-        SectionTitle("Clap control", c)
-        val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) vm.clap.updateEnabled(true) else onToast(Hud("Allow the microphone to use clap control"))
-        }
-        SwitchRow("Clap to change channel", vm.clap.enabled, c, glass) { on ->
-            when {
-                !on -> vm.clap.updateEnabled(false)
-                vm.clap.hasPermission() -> vm.clap.updateEnabled(true)
-                else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            SettingsGroup("Captions", Icons.Filled.ClosedCaption, c, glass) {
+                OptionRow("Off", !pm.captionsOn, c) { pm.selectCaption(null) }
+                pm.captionOptions.forEachIndexed { i, o -> OptionRow(o.label, pm.captionsOn && o.selected, c) { pm.selectCaption(i) } }
             }
         }
-        if (vm.clap.enabled) {
-            listOf(0 to "Low sensitivity (firm claps)", 1 to "Medium sensitivity", 2 to "High sensitivity (soft claps)")
-                .forEach { (level, label) ->
-                    OptionRow(label, vm.clap.sensitivity == level, c) { vm.clap.updateSensitivity(level) }
-                }
-        }
-        Details(
-            "Clap twice for the next channel, three times for the previous one. The microphone only measures how loud " +
-                "it is while a channel plays: nothing is recorded or sent. Works best with headphones; loud sound from the " +
-                "phone's own speaker (or applause on TV) can trigger it by mistake.",
-            c,
-        )
-        vm.clap.problem?.let { problem ->
-            Text(problem, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Color(0xFFFFB4AB), fontSize = 12.sp)
-        }
-        SectionTitle("Recording", c)
-        listOf(
-            RecordQuality.SAME_AS_PLAYING to "Same quality as the picture",
-            RecordQuality.BEST to "Best available",
-            RecordQuality.DATA_SAVER to "Data saver (max 480p)",
-        ).forEach { (q, label) ->
-            OptionRow(label, vm.recorder.quality == q, c) { vm.recorder.updateQuality(q) }
-        }
-        Details(
-            "The red button saves the channel on your phone (Movies/OpenTV folder) or on the server (not a screen recording): " +
-                "it keeps going in the background and shows the same clean picture however you watched. It downloads its own " +
-                "copy, so it uses extra data while you watch. Delete recordings from the Recordings list on the home screen.",
-            c,
-        )
-        if (vm.recorder.serverConfigured) {
-            SwitchRow("Wi-Fi only download (server recording)", vm.recorder.wifiOnlyDownload, c, glass) {
-                vm.recorder.updateWifiOnlyDownload(it)
+        SettingsGroup("Playback", Icons.Filled.PlayCircle, c, glass) {
+            SwitchRow("Data saver (max 480p, no logos)", pm.dataSaver, c, glass) { pm.updateDataSaver(it) }
+            SwitchRow("Show data used on the picture", pm.showDataUsage, c, glass) { pm.updateShowDataUsage(it) }
+            SwitchRow("Small floating window", vm.floatingEnabled, c, glass) { vm.updateFloating(it) }
+            if (vm.floatingEnabled && !vm.overlayGranted) {
+                Text(
+                    "Switch on \"Display over other apps\" for OpenTV, then come back.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = c.accent,
+                    fontSize = 12.sp,
+                )
             }
             Details(
-                "While the server is still recording, the file comes to your phone only over Wi-Fi. A recording that has " +
-                    "ended (Stop or the stop time) is always saved to the phone, on mobile data too. You can also pause one " +
-                    "recording's download on the Recordings page.",
+                "Leaving this screen keeps the channel playing in a small window; leaving the app from the big screen " +
+                    "pauses it. Drag to move, pinch to resize, \u2039 \u203A to change channel, tap to return, \u2715 to stop. " +
+                    "Over other apps it needs \"Display over other apps\".",
                 c,
             )
         }
-        SectionTitle("Sleep timer", c)
-        listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
-            OptionRow(label, pm.sleepMinutes == m, c) {
-                pm.setSleepTimer(m) { onToast(Hud("Sleep timer ended")) }
+        SettingsGroup("Smooth playback", Icons.Filled.Speed, c, glass) {
+            listOf(0 to "Off (always at live)", 30 to "30 seconds behind live", 60 to "1 minute behind live", 120 to "2 minutes behind live")
+                .forEach { (sec, label) ->
+                    OptionRow(label, pm.bufferCushionSec == sec, c) { pm.updateBufferCushion(sec) }
+                }
+            Details("Plays a little behind live, so short internet drops do not stop the picture. Depends on the channel.", c)
+        }
+        SettingsGroup("Clap control", Icons.Filled.Mic, c, glass) {
+            SwitchRow("Clap to change channel", vm.clap.enabled, c, glass) { on ->
+                when {
+                    !on -> vm.clap.updateEnabled(false)
+                    vm.clap.hasPermission() -> vm.clap.updateEnabled(true)
+                    else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+            if (vm.clap.enabled) {
+                listOf(0 to "Low sensitivity (firm claps)", 1 to "Medium sensitivity", 2 to "High sensitivity (soft claps)")
+                    .forEach { (level, label) ->
+                        OptionRow(label, vm.clap.sensitivity == level, c) { vm.clap.updateSensitivity(level) }
+                    }
+            }
+            Details(
+                "Clap twice for the next channel, three times for the previous one. The microphone only measures " +
+                    "loudness; nothing is recorded or sent. Headphones work best, as loud speaker sound can trigger it.",
+                c,
+            )
+            vm.clap.problem?.let { problem ->
+                Text(problem, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Color(0xFFFFB4AB), fontSize = 12.sp)
+            }
+        }
+        SettingsGroup("Recording", Icons.Filled.FiberManualRecord, c, glass) {
+            listOf(
+                RecordQuality.SAME_AS_PLAYING to "Same quality as the picture",
+                RecordQuality.BEST to "Best available",
+                RecordQuality.DATA_SAVER to "Data saver (max 480p)",
+            ).forEach { (q, label) ->
+                OptionRow(label, vm.recorder.quality == q, c) { vm.recorder.updateQuality(q) }
+            }
+            Details(
+                "Saves the channel itself (not the screen) on your phone (Movies/OpenTV) or on the server, also in " +
+                    "the background. It uses extra data while you watch. You find them under Recordings.",
+                c,
+            )
+            if (vm.recorder.serverConfigured) {
+                SwitchRow("Wi-Fi only download (server recording)", vm.recorder.wifiOnlyDownload, c, glass) {
+                    vm.recorder.updateWifiOnlyDownload(it)
+                }
+                Details(
+                    "While the server is still recording, downloading waits for Wi-Fi. A finished recording is always " +
+                        "saved, on mobile data too.",
+                    c,
+                )
+            }
+        }
+        SettingsGroup("Sleep timer", Icons.Filled.Bedtime, c, glass) {
+            listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (m, label) ->
+                OptionRow(label, pm.sleepMinutes == m, c) {
+                    pm.setSleepTimer(m) { onToast(Hud("Sleep timer ended")) }
+                }
             }
         }
         footer()
@@ -1531,23 +1567,11 @@ private fun SwitchRow(label: String, checked: Boolean, c: PanelColors, glass: Bo
 }
 
 @Composable
-internal fun SectionTitle(text: String, c: PanelColors) {
-    Text(
-        text.uppercase(),
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
-        color = c.accent,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-    )
-}
-
-@Composable
 internal fun OptionRow(label: String, selected: Boolean, c: PanelColors, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .pointerInput(onClick) { detectTapGestures { onClick() } }
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

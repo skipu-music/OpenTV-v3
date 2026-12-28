@@ -26,6 +26,8 @@ export function readConfig(env) {
     // A scheduled recording that gets nothing is tried again, while its time lasts.
     scheduleRetryMs: setting(env, 'SCHEDULE_RETRY_SECONDS', 120, 1) * 1000,
     scheduleTries: setting(env, 'SCHEDULE_TRIES', 3, 1),
+    // A live stream runs behind the clock: a scheduled recording goes on this long after its end time.
+    schedulePadMs: setting(env, 'SCHEDULE_END_PAD_SECONDS', 60) * 1000,
     // The free plan stores 5 GB in the whole account. Stay a little below it.
     quota: setting(env, 'QUOTA_BYTES', 4_700_000_000),
     minFree: setting(env, 'MIN_FREE_BYTES', 100_000_000),
@@ -287,7 +289,7 @@ export class Hub extends DurableObject {
     const url = urls[(w.tries - 1) % urls.length];
     const r = await this.create(
       { url, quality: s.quality, height: s.height, name: s.name, channelId: s.channelId, plan: { stopAfterMs: 0, breaks: [] } },
-      { scheduleId: s.id, owner: s.owner, endAtMs: w.endMs },
+      { scheduleId: s.id, owner: s.owner, endAtMs: w.endMs + this.cfg.schedulePadMs },
     );
     // (the viewer may have turned it off or deleted it meanwhile)
     if (!this.schedules.has(s.id)) return;

@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -102,7 +101,7 @@ private fun ScheduleList(vm: MainViewModel, onAdd: () -> Unit) {
                 item { Text(text, Modifier.fillMaxWidth().cardStyle().padding(12.dp), color = cs.error, fontSize = 13.sp) }
             }
             if (recorder.hasServerCode && list == null && problem == null) {
-                item { CircularProgressIndicator(Modifier.padding(16.dp).size(36.dp)) }
+                item { SkeletonCards(count = 3, height = 96.dp) }
             }
             if (list != null && list.isEmpty()) {
                 item { Text("No schedules yet.", Modifier.padding(vertical = 8.dp), color = cs.onSurfaceVariant) }
@@ -124,9 +123,9 @@ private fun ScheduleList(vm: MainViewModel, onAdd: () -> Unit) {
             }
             item {
                 Text(
-                    "The server records even if your phone is off. Open the app with internet and the recording is saved " +
-                        "on your phone. The server holds about 4.7 GB, keeps a recording for 3 days, and records two " +
-                        "channels at most at the same time.",
+                    "The server records even if your phone is off; open the app with internet to save it. It goes on " +
+                        "1 minute past the end time, because internet TV runs a little behind. Kept 3 days " +
+                        "(4.7 GB in all), 2 recordings at a time.",
                     Modifier.padding(vertical = 4.dp),
                     color = cs.onSurfaceVariant,
                     fontSize = 12.sp,

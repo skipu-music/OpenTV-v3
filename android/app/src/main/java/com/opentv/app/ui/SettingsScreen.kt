@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
@@ -56,23 +59,27 @@ fun SettingsScreen(vm: MainViewModel) {
                 onToast = { hud = it },
                 header = {
                     if (vm.recorder.serverConfigured) {
-                        SectionTitle("Server recording", colors)
-                        LinkRow(Icons.Filled.Schedule, "Scheduled recording") { vm.navigate(Screen.Schedules) }
+                        SettingsGroup("Server recording", Icons.Filled.Cloud, colors, glass = false) {
+                            LinkRow(Icons.Filled.Schedule, "Scheduled recording") { vm.navigate(Screen.Schedules) }
+                        }
                     }
-                    SectionTitle("Appearance", colors)
-                    OptionRow("Same as the phone", vm.darkOverride == null, colors) { vm.setDarkTheme(null) }
-                    OptionRow("Dark", vm.darkOverride == true, colors) { vm.setDarkTheme(true) }
-                    OptionRow("Light", vm.darkOverride == false, colors) { vm.setDarkTheme(false) }
-                    SectionTitle("Display and text size", colors)
-                    ScaleSettings(vm, colors)
+                    SettingsGroup("Appearance", Icons.Filled.Palette, colors, glass = false) {
+                        OptionRow("Same as the phone", vm.darkOverride == null, colors) { vm.setDarkTheme(null) }
+                        OptionRow("Dark", vm.darkOverride == true, colors) { vm.setDarkTheme(true) }
+                        OptionRow("Light", vm.darkOverride == false, colors) { vm.setDarkTheme(false) }
+                    }
+                    SettingsGroup("Display and text size", Icons.Filled.FormatSize, colors, glass = false) {
+                        ScaleSettings(vm, colors)
+                    }
                 },
                 footer = {
-                    SectionTitle("About", colors)
-                    LinkRow(Icons.Filled.Lock, "Privacy policy") { vm.navigate(Screen.Privacy) }
-                    LinkRow(Icons.Filled.Info, "Open-source licences") { vm.navigate(Screen.Licenses) }
+                    SettingsGroup("About", Icons.Filled.Info, colors, glass = false) {
+                        LinkRow(Icons.Filled.Lock, "Privacy policy") { vm.navigate(Screen.Privacy) }
+                        LinkRow(Icons.Filled.Info, "Open-source licences") { vm.navigate(Screen.Licenses) }
+                    }
                     Text(
                         "OpenTV ${BuildConfig.APP_VERSION_NAME}",
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.muted,
                     )

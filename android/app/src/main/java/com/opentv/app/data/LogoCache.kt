@@ -20,6 +20,7 @@ object LogoCache {
         ImageRequest.Builder(context)
             .data(url)
             .diskCachePolicy(CachePolicy.READ_ONLY)
+            .crossfade(180) // a logo fades in instead of popping up
             .build()
 
     /** Fetch [url] into the disk cache in the background (no-op if it is already there or not a web URL). */

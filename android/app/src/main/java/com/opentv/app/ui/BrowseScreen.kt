@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -166,8 +165,8 @@ fun BrowseScreen(vm: MainViewModel) {
         }
 
         when {
-            !vm.dataReady -> Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                if (vm.dataLoading) CircularProgressIndicator()
+            !vm.dataReady -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                if (vm.dataLoading) SkeletonCards(count = 6, height = 72.dp)
                 else Text("Channel data is missing from this build.", color = cs.onSurfaceVariant)
             }
             shown.isEmpty() -> EmptyState(Icons.Filled.Search, "No channel here right now", "Try another country or category.")

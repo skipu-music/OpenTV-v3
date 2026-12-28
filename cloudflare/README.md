@@ -48,8 +48,8 @@ The server can start and end a recording by itself at the same time every day, w
 | `POST /schedules/{id}/take` | `owner`: another install of the app brings its recordings home from now on |
 | `DELETE /schedules/{id}` | remove it |
 
-Its recordings are ordinary jobs with `scheduleId` and `owner`. They end at the schedule's end time, not when the phone
-is away. A channel that gives nothing is tried again (`SCHEDULE_TRIES` 3, every `SCHEDULE_RETRY_SECONDS` 120) with its
+Its recordings are ordinary jobs with `scheduleId` and `owner`. They end one minute after the schedule's end time
+(`SCHEDULE_END_PAD_SECONDS`, because live streams run behind the clock), not when the phone is away. A channel that gives nothing is tried again (`SCHEDULE_TRIES` 3, every `SCHEDULE_RETRY_SECONDS` 120) with its
 next address. One recording is 6 hours at most, there are 10 schedules at most, and the limit of 2 running jobs
 includes scheduled ones.
 
@@ -72,7 +72,8 @@ DRM-protected channels, DASH, and endless single-file streams. The app says so; 
 
 `MAX_RUNNING` 2, `MAX_JOBS` 30, `RETENTION_HOURS` 72, `AWAY_LIMIT_SECONDS` 1800, `MAX_JOB_SECONDS` 21600,
 `NO_DATA_SECONDS` 90, `START_TIMEOUT_SECONDS` 45, `QUOTA_BYTES`, `MIN_FREE_BYTES`, `SHARD_LIMIT_BYTES`,
-`DOWNLOAD_CAP_BYTES`, `SCHEDULE_TRIES` 3, `SCHEDULE_RETRY_SECONDS` 120.
+`DOWNLOAD_CAP_BYTES`, `SCHEDULE_TRIES` 3, `SCHEDULE_RETRY_SECONDS` 120,
+`SCHEDULE_END_PAD_SECONDS` 60.
 
 ## Tests
 

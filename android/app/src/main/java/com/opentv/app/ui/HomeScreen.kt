@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -137,9 +136,9 @@ fun HomeScreen(vm: MainViewModel) {
         if (!vm.dataReady) {
             item {
                 if (vm.dataLoading) {
-                    Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Text("Loading channels…", Modifier.padding(top = 16.dp), color = cs.onSurfaceVariant)
+                    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SkeletonCards(count = 1, height = 168.dp)
+                        SkeletonCards(count = 4)
                     }
                 } else {
                     Text(

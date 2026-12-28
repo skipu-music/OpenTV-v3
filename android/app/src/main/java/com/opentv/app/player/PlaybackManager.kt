@@ -102,6 +102,8 @@ class PlaybackManager(
     // ---- observable state ------------------------------------------------------------
     var channel by mutableStateOf<Channel?>(null); private set
     var isLoading by mutableStateOf(false); private set
+    /** The channel asked for, while it is still being looked up ([channel] is still the one before). */
+    var tuning by mutableStateOf<ChannelRef?>(null); private set
     var isBuffering by mutableStateOf(false); private set
     var playWhenReady by mutableStateOf(true); private set
     var errorMessage by mutableStateOf<String?>(null); private set
@@ -258,10 +260,12 @@ class PlaybackManager(
         leaveRecording()
         isLoading = true
         errorMessage = null
+        tuning = ref
         tuneJob = scope.launch {
             val ch = repo.resolve(ref)
             if (ch == null || ch.streams.isEmpty()) {
                 channel = ch
+                tuning = null
                 isLoading = false
                 errorMessage = "No playable stream for this channel."
             } else {
@@ -290,6 +294,7 @@ class PlaybackManager(
         player.clearMediaItems()
         leaveRecording()
         channel = null
+        tuning = null
         isLoading = false
         isBuffering = false
         errorMessage = null
@@ -308,6 +313,7 @@ class PlaybackManager(
     private fun start(ch: Channel) {
         leaveRecording()
         channel = ch
+        tuning = null
         sourceIndex = 0
         retried = false
         isLoading = true

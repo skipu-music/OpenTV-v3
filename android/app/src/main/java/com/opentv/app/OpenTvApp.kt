@@ -9,7 +9,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
@@ -89,10 +95,8 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
             title = { Scaled { Text("Keep watching in a small window?") } },
             text = {
                 Scaled { Text(
-                    "The channel can go on in a small window on top of the app's other screens, and, if you leave the " +
-                        "app while it is small, on top of other apps. For that, Android needs \"Display over other apps\" switched on for OpenTV: tap Allow, then " +
-                        "switch it on on the page that opens and come back. You can turn the small window off in the " +
-                        "player's settings.",
+                    "The channel can keep playing in a small window, also over other apps. Android needs " +
+                        "\"Display over other apps\" on for OpenTV: tap Allow and switch it on.",
                 ) }
             },
             confirmButton = { Scaled { TextButton(onClick = { vm.requestOverlayPermission() }) { Text("Allow") } } },
@@ -158,18 +162,30 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                 }
                 Box(Modifier.weight(1f).nestedScroll(scrollWatcher)) {
                     CompositionLocalProvider(LocalBars provides bars) {
-                        pages.SaveableStateProvider(screen.toString()) {
-                            when (screen) {
-                                Screen.Home -> HomeScreen(vm)
-                                Screen.Browse -> BrowseScreen(vm)
-                                Screen.Admin -> AdminScreen(vm)
-                                Screen.Recordings -> RecordingsScreen(vm)
-                                Screen.ServerStorage -> ServerStorageScreen(vm)
-                                Screen.Settings -> SettingsScreen(vm)
-                                Screen.Schedules -> ScheduleScreen(vm)
-                                Screen.Privacy -> PrivacyScreen(vm)
-                                Screen.Licenses -> LicensesScreen(vm)
-                                else -> ChannelListScreen(vm, screen)
+                        // A page comes in with a short fade and a small rise instead of jumping into place.
+                        AnimatedContent(
+                            targetState = screen,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                (fadeIn(tween(220, delayMillis = 60)) + slideInVertically(tween(260)) { it / 48 }) togetherWith
+                                    fadeOut(tween(60))
+                            },
+                            contentKey = { it.toString() },
+                            label = "page",
+                        ) { page ->
+                            pages.SaveableStateProvider(page.toString()) {
+                                when (page) {
+                                    Screen.Home -> HomeScreen(vm)
+                                    Screen.Browse -> BrowseScreen(vm)
+                                    Screen.Admin -> AdminScreen(vm)
+                                    Screen.Recordings -> RecordingsScreen(vm)
+                                    Screen.ServerStorage -> ServerStorageScreen(vm)
+                                    Screen.Settings -> SettingsScreen(vm)
+                                    Screen.Schedules -> ScheduleScreen(vm)
+                                    Screen.Privacy -> PrivacyScreen(vm)
+                                    Screen.Licenses -> LicensesScreen(vm)
+                                    else -> ChannelListScreen(vm, page)
+                                }
                             }
                         }
                     }
