@@ -51,6 +51,12 @@ private val PrivacySections = listOf(
             "random number that names your installation are kept on that server until you delete the schedule.",
     ),
     Section(
+        "Your own Cloudflare server",
+        "Only if you connect your Cloudflare account: the app uses the token you give it to install the recording " +
+            "server in your account and to update it. The token is kept encrypted on your phone and is sent only to " +
+            "Cloudflare. Your server recordings then go to your own account, not to the developer.",
+    ),
+    Section(
         "Microphone",
         "Used only if you turn on clap control. The app measures how loud it is while a channel plays. Nothing " +
             "is recorded, stored or sent.",

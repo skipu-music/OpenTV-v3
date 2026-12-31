@@ -69,6 +69,8 @@ fun RecordChooserPanel(
     accent: Color,
     error: Color,
     onChoose: (RecordMode, RecordPlan) -> Unit,
+    /** Opens the page for connecting the viewer's own Cloudflare account. */
+    onConnect: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var askCode by remember { mutableStateOf(false) }
@@ -125,15 +127,21 @@ fun RecordChooserPanel(
             accent = accent,
             title = "On the server",
             detail = when {
-                !recorder.serverConfigured -> "Not set up in this app yet."
+                !recorder.serverConfigured -> "Connect your own free Cloudflare account to use it."
                 !recorder.hasServerCode -> "Keeps recording even if your phone goes offline. Asks for the access code once."
                 plan.stopAfterMs > 0L -> "Records until your stop time, even offline. Saved to your phone when it is online."
                 else -> "Goes on up to 30 minutes if your phone is offline. Saved to your phone when it is online."
             },
-            enabled = recorder.serverConfigured && !checking && formOk,
+            enabled = !checking && formOk,
             text = text,
             muted = muted,
-            onClick = { if (recorder.hasServerCode) onChoose(RecordMode.SERVER, plan) else askCode = true },
+            onClick = {
+                when {
+                    !recorder.serverConfigured -> onConnect()
+                    recorder.hasServerCode -> onChoose(RecordMode.SERVER, plan)
+                    else -> askCode = true
+                }
+            },
         )
         if (askCode && recorder.serverConfigured && !recorder.hasServerCode) {
             OutlinedTextField(
@@ -178,6 +186,9 @@ fun RecordChooserPanel(
                 modifier = Modifier.padding(horizontal = 8.dp),
             ) {
                 Text(if (checking) "Checking the code..." else "Save and record", color = accent, fontWeight = FontWeight.SemiBold)
+            }
+            TextButton(enabled = !checking, onClick = onConnect, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("No code? Use your own free Cloudflare", color = accent)
             }
         }
     }

@@ -78,3 +78,11 @@ DRM-protected channels, DASH, and endless single-file streams. The app says so; 
 ## Tests
 
 `npm test` runs the whole server on this computer against a pretend channel.
+
+## Installed by the app ("Connect Cloudflare")
+
+The Android app can install this server into a viewer's own Cloudflare account, under the name `opentv-app` (so that a
+server deployed by hand as `opentv-recorder` in the same account is left alone). The build copies `src/*.js` and
+`wrangler.jsonc` into the APK; the app uploads them through Cloudflare's API with a plain-text `ACCESS_CODE` that it
+makes itself, and an `APP_BUILD` number so that an older app never replaces newer files. A change to the server
+therefore reaches those accounts with the next app update; `test/appinstall.test.mjs` says what the app can carry out.

@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
+import com.opentv.app.Screen
 import com.opentv.app.data.CatalogFilter
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.record.ScheduleRules
@@ -214,6 +215,7 @@ private fun CodeCard(vm: MainViewModel) {
 
     Column(Modifier.fillMaxWidth().cardStyle().padding(14.dp)) {
         Text("Enter the server's access code to use schedules.", color = cs.onSurface)
+        TextButton(onClick = { vm.navigate(Screen.Cloud) }) { Text("No code? Use your own free Cloudflare") }
         OutlinedTextField(
             value = code,
             onValueChange = {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Info
@@ -58,8 +59,12 @@ fun SettingsScreen(vm: MainViewModel) {
                 glass = false,
                 onToast = { hud = it },
                 header = {
-                    if (vm.recorder.serverConfigured) {
-                        SettingsGroup("Server recording", Icons.Filled.Cloud, colors, glass = false) {
+                    SettingsGroup("Server recording", Icons.Filled.Cloud, colors, glass = false) {
+                        LinkRow(
+                            Icons.Filled.CloudUpload,
+                            if (vm.recorder.ownServer != null) "Your Cloudflare server (connected)" else "Use your own free Cloudflare",
+                        ) { vm.navigate(Screen.Cloud) }
+                        if (vm.recorder.serverConfigured) {
                             LinkRow(Icons.Filled.Schedule, "Scheduled recording") { vm.navigate(Screen.Schedules) }
                         }
                     }

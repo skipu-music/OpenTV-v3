@@ -45,6 +45,7 @@ import com.opentv.app.ui.Scaled
 import com.opentv.app.ui.AdminScreen
 import com.opentv.app.ui.AppTabBar
 import com.opentv.app.ui.BrowseScreen
+import com.opentv.app.ui.CloudScreen
 import com.opentv.app.ui.ChannelListScreen
 import com.opentv.app.ui.HomeScreen
 import com.opentv.app.ui.IntroScreen
@@ -182,6 +183,7 @@ fun OpenTvApp(vm: MainViewModel, inPip: Boolean, onEnterPip: () -> Unit) {
                                     Screen.ServerStorage -> ServerStorageScreen(vm)
                                     Screen.Settings -> SettingsScreen(vm)
                                     Screen.Schedules -> ScheduleScreen(vm)
+                                    Screen.Cloud -> CloudScreen(vm)
                                     Screen.Privacy -> PrivacyScreen(vm)
                                     Screen.Licenses -> LicensesScreen(vm)
                                     else -> ChannelListScreen(vm, page)

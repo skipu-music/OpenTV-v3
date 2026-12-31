@@ -167,3 +167,14 @@ val syncChannelData by tasks.registering(Copy::class) {
     into(layout.projectDirectory.dir("src/main/assets/data"))
 }
 tasks.named("preBuild") { dependsOn(syncChannelData) }
+
+// The recorder server (../cloudflare) is packed into the APK too, so that the app can install it into a viewer's own
+// Cloudflare account ("Connect Cloudflare").
+val syncServerFiles by tasks.registering(Sync::class) {
+    val server = rootProject.projectDir.resolve("../cloudflare")
+    doFirst { require(server.resolve("src/index.js").isFile) { "cloudflare/src is missing" } }
+    from(server.resolve("src")) { include("*.js") }
+    from(server) { include("wrangler.jsonc") }
+    into(layout.projectDirectory.dir("src/main/assets/server"))
+}
+tasks.named("preBuild") { dependsOn(syncServerFiles) }

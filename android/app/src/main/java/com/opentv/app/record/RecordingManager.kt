@@ -19,6 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.opentv.app.BuildConfig
+import com.opentv.app.cloud.CloudProblem
+import com.opentv.app.cloud.CloudResult
+import com.opentv.app.cloud.CloudServer
+import com.opentv.app.cloud.CloudSetup
+import com.opentv.app.cloud.CloudStep
+import com.opentv.app.cloud.CloudflareApi
+import com.opentv.app.cloud.ServerBundle
+import com.opentv.app.cloud.TokenVault
 import com.opentv.app.data.Channel
 import com.opentv.app.data.Prefs
 import com.opentv.app.player.DataUsage
@@ -32,6 +40,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.Collections
 import java.util.TimeZone
 
@@ -133,9 +143,28 @@ class RecordingManager(context: Context) {
     var quality by mutableStateOf(RecordQuality.values()[prefs.recordQuality]); private set
 
     /** The recorder server's address was built into this app (recorder-url.txt). */
-    val serverConfigured: Boolean = BuildConfig.RECORDER_URL.isNotEmpty()
+    private val sharedServer: Boolean = BuildConfig.RECORDER_URL.isNotEmpty()
+    private var hasSharedCode by mutableStateOf(!prefs.serverCode.isNullOrEmpty())
 
-    var hasServerCode by mutableStateOf(!prefs.serverCode.isNullOrEmpty()); private set
+    /** The viewer's own server in their Cloudflare account; used instead of the shared one while it is there. */
+    var ownServer by mutableStateOf(CloudServer.fromJson(prefs.cloudServer)); private set
+
+    /** Set while the viewer's own server is being installed. */
+    var cloudStep by mutableStateOf<CloudStep?>(null); private set
+
+    /** What did not work, the last time the viewer tried to connect. */
+    var cloudProblem by mutableStateOf<String?>(null); private set
+
+    /** The own server was installed but did not answer yet (a new address can take some minutes). */
+    var cloudStarting by mutableStateOf(false); private set
+
+    private val vault = TokenVault(app)
+    private var cloudUpdate: Job? = null
+
+    /** There is a server to record on (the viewer's own, or the one built into the app). */
+    val serverConfigured: Boolean get() = ownServer != null || sharedServer
+
+    val hasServerCode: Boolean get() = ownServer != null || (sharedServer && hasSharedCode)
 
     private val lock = Any()
     private var pendingList: List<PendingJob> = PendingJobs.decode(prefs.serverJobs)
@@ -357,6 +386,131 @@ class RecordingManager(context: Context) {
     /** Picks up unfinished business after the app was opened: server recordings still running or to be downloaded. */
     fun resume() {
         startSync()
+        updateOwnServer()
+    }
+
+    // ---- the viewer's own server (their Cloudflare account) ---------------------------------------------------
+    /** Why the server cannot be changed right now (a recording would be left behind on it), or null. */
+    fun serverChangeBlock(): String? = when {
+        sessions.any { it.request.mode == RecordMode.SERVER } || pending?.mode == RecordMode.SERVER ->
+            "Stop the server recording first"
+        serverJobs.any { !it.dead } -> "First let your server recordings be saved to this phone (or delete them)"
+        else -> null
+    }
+
+    /** Installs the server with [token] into the viewer's account and records there from then on. */
+    fun connectCloud(token: String) {
+        if (cloudStep != null) return
+        // Running it again for the account in use changes nothing about where the recordings are.
+        val blocked = if (ownServer == null) serverChangeBlock() else null
+        if (blocked != null) {
+            cloudProblem = blocked
+            return
+        }
+        cloudProblem = null
+        cloudStarting = false
+        cloudStep = CloudStep.TOKEN
+        val before = ownServer
+        cloudUpdate?.cancel()
+        scope.launch {
+            var problem: String? = null
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    installServer(token, before?.accountId) { step -> main.post { if (cloudStep != null) cloudStep = step } }
+                        .also { vault.save(token) }
+                } catch (e: Exception) {
+                    problem = if (e is CloudProblem || e is IllegalStateException) e.message else "Could not install the server: ${e.message}"
+                    null
+                }
+            }
+            cloudStep = null
+            if (result == null) {
+                cloudProblem = problem
+                return@launch
+            }
+            // A token of another account would leave the recordings of the present one behind.
+            val moved = before != null && before.url != result.server.url
+            val stop = if (moved) serverChangeBlock() else null
+            if (stop != null) {
+                cloudProblem = "That token is for another account. $stop"
+                return@launch
+            }
+            useOwnServer(result.server)
+            cloudStarting = !result.ready
+        }
+    }
+
+    /** Installs the server again with the token kept on this phone. */
+    fun repairCloud() {
+        val token = vault.load()
+        if (token == null) cloudProblem = "Connect again with a new token" else connectCloud(token)
+    }
+
+    /** Stops using the own server. It stays, with its recordings, in the viewer's Cloudflare account. */
+    fun disconnectCloud(): String? {
+        serverChangeBlock()?.let { return it }
+        cloudUpdate?.cancel()
+        vault.clear()
+        useOwnServer(null)
+        cloudProblem = null
+        cloudStarting = false
+        return null
+    }
+
+    private fun useOwnServer(server: CloudServer?) {
+        prefs.cloudServer = server?.toJson()
+        ownServer = server
+        schedules = null
+        startSync()
+    }
+
+    /** After an app update that brought newer server files: puts them into the viewer's account, between recordings. */
+    private fun updateOwnServer() {
+        val server = ownServer ?: return
+        if (server.build >= BuildConfig.APP_VERSION_CODE || cloudStep != null || cloudUpdate?.isActive == true) return
+        cloudUpdate = scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                try {
+                    val token = vault.load()
+                    // Not while it records: new files restart the server.
+                    if (token == null || serverFiles().hash == server.bundleHash ||
+                        ServerClient(server.url, server.code).info().running > 0
+                    ) {
+                        null
+                    } else {
+                        installServer(token, server.accountId) {}.server
+                    }
+                } catch (e: Exception) {
+                    null // tried again the next time; the server that is there keeps working
+                }
+            }
+            if (updated != null && ownServer?.url == updated.url) useOwnServer(updated)
+        }
+    }
+
+    private fun installServer(token: String, accountId: String?, progress: (CloudStep) -> Unit): CloudResult {
+        val random = SecureRandom()
+        return CloudSetup(
+            CloudflareApi(token),
+            serverFiles(),
+            BuildConfig.APP_VERSION_CODE,
+            probe = { url, code -> ServerClient(url, code).info() },
+            randomText = { length ->
+                val bytes = ByteArray(length).also(random::nextBytes)
+                Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).take(length)
+            },
+        ).run(accountId, progress)
+    }
+
+    /** The recorder server packed into the app (see syncServerFiles in build.gradle.kts). */
+    private fun serverFiles(): ServerBundle {
+        fun read(name: String) = app.assets.open("server/$name").use { it.readBytes() }
+        val names = app.assets.list("server").orEmpty()
+        check("wrangler.jsonc" in names) { "The server files are missing from this app" }
+        return ServerBundle.parse(
+            String(read("wrangler.jsonc"), Charsets.UTF_8),
+            names.filter { it.endsWith(".js") }.associateWith { read(it) },
+        )
     }
 
     // ---- daily recordings the server makes by itself --------------------------------------------------------------
@@ -498,7 +652,7 @@ class RecordingManager(context: Context) {
             ServerClient(BuildConfig.RECORDER_URL, clean).info()
             prefs.serverCode = clean
             main.post {
-                hasServerCode = true
+                hasSharedCode = true
                 startSync() // recordings that were waiting for a working code
             }
             null
@@ -510,13 +664,15 @@ class RecordingManager(context: Context) {
     }
 
     private fun forgetServerCode() {
+        if (ownServer != null) return // its code is the app's own; "Repair" on the Cloudflare page sets it right
         prefs.serverCode = null
-        main.post { hasServerCode = false }
+        main.post { hasSharedCode = false }
     }
 
     private fun serverApi(): ServerApi? {
+        ownServer?.let { return ServerClient(it.url, it.code) }
         val code = prefs.serverCode
-        if (!serverConfigured || code.isNullOrEmpty()) return null
+        if (!sharedServer || code.isNullOrEmpty()) return null
         return ServerClient(BuildConfig.RECORDER_URL, code)
     }
 

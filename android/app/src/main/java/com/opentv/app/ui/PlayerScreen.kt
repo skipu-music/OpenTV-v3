@@ -139,6 +139,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.opentv.app.data.BrowseSource
 import com.opentv.app.data.CatalogFilter
 import com.opentv.app.MainViewModel
+import com.opentv.app.Screen
 import com.opentv.app.data.ChannelRef
 import com.opentv.app.player.ClapAction
 import com.opentv.app.player.DataUsage
@@ -355,6 +356,10 @@ private fun FullscreenLayout(vm: MainViewModel, ui: PlayerUi, onBack: () -> Unit
                 accent = GlassColors.accent,
                 error = Color(0xFFFFB4AB),
                 onChoose = { mode, plan -> ui.recordHandler(mode, plan) },
+                onConnect = {
+                    ui.panel = Panel.None
+                    vm.navigate(Screen.Cloud)
+                },
             )
         }
 
@@ -1078,6 +1083,10 @@ private fun InlineBrowser(vm: MainViewModel, ui: PlayerUi, modifier: Modifier) {
                 accent = colors.accent,
                 error = cs.error,
                 onChoose = { mode, plan -> ui.recordHandler(mode, plan) },
+                onConnect = {
+                    ui.panel = Panel.None
+                    vm.navigate(Screen.Cloud)
+                },
             )
         } else {
             Row(

@@ -140,6 +140,14 @@ class Prefs(context: Context) {
             if (value.isNullOrEmpty()) file.delete() else writeLine(file, value)
         }
 
+    /** The viewer's own recorder server (their Cloudflare account): address, access code, account (never backed up). */
+    var cloudServer: String?
+        get() = readLine(File(appContext.noBackupFilesDir, "cloud_server"))?.takeIf { it.isNotEmpty() }
+        set(value) {
+            val file = File(appContext.noBackupFilesDir, "cloud_server")
+            if (value.isNullOrEmpty()) file.delete() else writeLine(file, value)
+        }
+
     /** Recordings made on the server that still have to be brought to the phone (JSON; never backed up). */
     var serverJobs: String?
         get() = readLine(File(appContext.noBackupFilesDir, "server_jobs"))
