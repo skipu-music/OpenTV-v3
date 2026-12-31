@@ -1,7 +1,7 @@
 package com.opentv.app.cloud
 
 import com.opentv.app.record.MiniJson
-import com.opentv.app.record.ServerException
+import com.opentv.app.record.jsonBool
 import com.opentv.app.record.jsonLong
 import com.opentv.app.record.jsonString
 import java.io.IOException
@@ -15,11 +15,15 @@ class CloudServer(
     /** The app build that installed the server's files, and what those files were. */
     val build: Long,
     val bundleHash: String,
+    /** False from installing until the server has answered once (see [ReadyWatch]). */
+    val ready: Boolean = true,
 ) {
+    fun withReady() = CloudServer(url, code, accountId, accountName, build, bundleHash, true)
+
     fun toJson(): String = MiniJson.write(
         linkedMapOf(
             "url" to url, "code" to code, "accountId" to accountId, "accountName" to accountName,
-            "build" to build, "bundleHash" to bundleHash,
+            "build" to build, "bundleHash" to bundleHash, "ready" to ready,
         ),
     )
 
@@ -34,7 +38,7 @@ class CloudServer(
             val code = m.jsonString("code")?.takeIf { it.isNotEmpty() } ?: return null
             return CloudServer(
                 url, code, m.jsonString("accountId") ?: "", m.jsonString("accountName") ?: "",
-                m.jsonLong("build") ?: 0L, m.jsonString("bundleHash") ?: "",
+                m.jsonLong("build") ?: 0L, m.jsonString("bundleHash") ?: "", m.jsonBool("ready") ?: true,
             )
         }
     }
@@ -44,11 +48,13 @@ enum class CloudStep(val label: String) {
     TOKEN("Checking the token"),
     ADDRESS("Preparing your address"),
     INSTALL("Installing your server"),
-    START("Waiting for it to start"),
 }
 
-/** [server] is installed; [ready] is false when it did not answer yet (a brand new address can take some minutes). */
-class CloudResult(val server: CloudServer, val ready: Boolean)
+/**
+ * [server] is installed, but has not been asked anything yet. [newAddress] is true when the account got its address
+ * just now: such an address needs some time before it answers.
+ */
+class CloudResult(val server: CloudServer, val newAddress: Boolean)
 
 /** Something that can be said to the viewer as it is. */
 class CloudProblem(message: String) : Exception(message)
@@ -62,10 +68,7 @@ class CloudSetup(
     private val bundle: ServerBundle,
     /** This app's version number: files installed by a newer app are left as they are. */
     private val build: Long,
-    /** Asks the server something that needs the access code; throws while that does not work. */
-    private val probe: (url: String, code: String) -> Unit,
     private val randomText: (length: Int) -> String,
-    private val pause: (ms: Long) -> Unit = { Thread.sleep(it) },
     private val urlOf: (script: String, subdomain: String) -> String = { script, sub -> "https://$script.$sub.workers.dev" },
 ) {
     fun run(knownAccountId: String? = null, progress: (CloudStep) -> Unit = {}): CloudResult = try {
@@ -89,7 +92,8 @@ class CloudSetup(
             ?: accounts.first()
 
         progress(CloudStep.ADDRESS)
-        val subdomain = api.subdomain(account.id) ?: newSubdomain(account.id)
+        val oldAddress = api.subdomain(account.id)
+        val subdomain = oldAddress ?: newSubdomain(account.id)
 
         progress(CloudStep.INSTALL)
         val scripts = api.scripts(account.id)
@@ -107,13 +111,12 @@ class CloudSetup(
         if (!keep) upload(account.id, metadata(code, installedTag))
         api.publish(account.id, SCRIPT)
 
-        progress(CloudStep.START)
-        val url = urlOf(SCRIPT, subdomain)
+        // Not waited for here: the viewer would sit looking at a spinner (see ReadyWatch).
         val server = CloudServer(
-            url, code, account.id, account.name,
-            if (keep) installedBuild!! else build, if (keep) "" else bundle.hash,
+            urlOf(SCRIPT, subdomain), code, account.id, account.name,
+            if (keep) installedBuild!! else build, if (keep) "" else bundle.hash, ready = false,
         )
-        return CloudResult(server, waitFor(url, code))
+        return CloudResult(server, newAddress = oldAddress == null)
     }
 
     private fun upload(accountId: String, metadata: Map<String, Any?>) {
@@ -161,26 +164,6 @@ class CloudSetup(
         return fields
     }
 
-    private fun waitFor(url: String, code: String): Boolean {
-        var last: Exception? = null
-        repeat(TRIES) { attempt ->
-            try {
-                probe(url, code)
-                return true
-            } catch (e: ServerException) {
-                last = e
-            } catch (e: IOException) {
-                last = e
-            }
-            if (attempt < TRIES - 1) pause(TRY_EVERY_MS)
-        }
-        val refused = last as? ServerException
-        if (refused != null && (refused.status == 401 || refused.error == "not_configured")) {
-            throw CloudProblem("Your server did not accept its own access code. Try again")
-        }
-        return false
-    }
-
     private fun sentence(e: CloudflareException): String {
         val text = e.message.orEmpty()
         return when {
@@ -198,7 +181,5 @@ class CloudSetup(
         const val SCRIPT = "opentv-app"
         const val CODE_NAME = "ACCESS_CODE"
         const val BUILD_NAME = "APP_BUILD"
-        private const val TRIES = 30
-        private const val TRY_EVERY_MS = 4000L
     }
 }

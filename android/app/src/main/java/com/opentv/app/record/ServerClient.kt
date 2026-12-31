@@ -169,6 +169,11 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
         )
     }
 
+    /** Whether the server answers and takes the code, without waiting long: for looking at a freshly installed one. */
+    fun check() {
+        call("GET", "/info", null, CHECK_READ_MS, CHECK_CONNECT_MS)
+    }
+
     override fun list(): List<ServerJob> =
         (call("GET", "/jobs", null, QUICK_READ_MS)["jobs"] as? List<*>).orEmpty()
             .mapNotNull { item -> (item as? Map<*, *>)?.let { ServerJob.fromJson(it) } }
@@ -278,10 +283,10 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
 
     private fun job(m: Map<*, *>): ServerJob = ServerJob.fromJson(m) ?: throw IOException("The server's answer was not understood")
 
-    private fun open(method: String, path: String, readTimeoutMs: Int): HttpURLConnection {
+    private fun open(method: String, path: String, readTimeoutMs: Int, connectTimeoutMs: Int = CONNECT_MS): HttpURLConnection {
         val conn = URL(base + path).openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = CONNECT_MS
+        conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
         conn.setRequestProperty("Authorization", "Bearer $token")
         conn.setRequestProperty("Accept", "application/json")
@@ -289,8 +294,8 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
     }
 
     /** One JSON call. Network trouble -> [IOException]; an error answer -> [ServerException]. */
-    private fun call(method: String, path: String, body: String?, readTimeoutMs: Int): Map<*, *> {
-        val conn = open(method, path, readTimeoutMs)
+    private fun call(method: String, path: String, body: String?, readTimeoutMs: Int, connectTimeoutMs: Int = CONNECT_MS): Map<*, *> {
+        val conn = open(method, path, readTimeoutMs, connectTimeoutMs)
         try {
             if (body != null) {
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -332,6 +337,8 @@ class ServerClient(baseUrl: String, code: String) : ServerApi {
     private companion object {
         const val CONNECT_MS = 20_000
         const val QUICK_READ_MS = 20_000
+        const val CHECK_CONNECT_MS = 6_000
+        const val CHECK_READ_MS = 8_000
 
         /** A server that went to sleep (a free one may) needs about a minute to wake up. */
         const val WAKE_READ_MS = 100_000

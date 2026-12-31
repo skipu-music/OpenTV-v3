@@ -25,6 +25,7 @@ import com.opentv.app.cloud.CloudServer
 import com.opentv.app.cloud.CloudSetup
 import com.opentv.app.cloud.CloudStep
 import com.opentv.app.cloud.CloudflareApi
+import com.opentv.app.cloud.ReadyWatch
 import com.opentv.app.cloud.ServerBundle
 import com.opentv.app.cloud.TokenVault
 import com.opentv.app.data.Channel
@@ -155,11 +156,15 @@ class RecordingManager(context: Context) {
     /** What did not work, the last time the viewer tried to connect. */
     var cloudProblem by mutableStateOf<String?>(null); private set
 
-    /** The own server was installed but did not answer yet (a new address can take some minutes). */
-    var cloudStarting by mutableStateOf(false); private set
+    /** The own server was installed but has not answered yet (a new address can take some minutes). */
+    val cloudStarting: Boolean get() = ownServer?.ready == false
+
+    /** The app is looking, now and then, whether the new server answers. */
+    var cloudChecking by mutableStateOf(false); private set
 
     private val vault = TokenVault(app)
     private var cloudUpdate: Job? = null
+    private var readyWatch: Job? = null
 
     /** There is a server to record on (the viewer's own, or the one built into the app). */
     val serverConfigured: Boolean get() = ownServer != null || sharedServer
@@ -386,6 +391,7 @@ class RecordingManager(context: Context) {
     /** Picks up unfinished business after the app was opened: server recordings still running or to be downloaded. */
     fun resume() {
         startSync()
+        checkServer()
         updateOwnServer()
     }
 
@@ -408,7 +414,6 @@ class RecordingManager(context: Context) {
             return
         }
         cloudProblem = null
-        cloudStarting = false
         cloudStep = CloudStep.TOKEN
         val before = ownServer
         cloudUpdate?.cancel()
@@ -436,8 +441,51 @@ class RecordingManager(context: Context) {
                 return@launch
             }
             useOwnServer(result.server)
-            cloudStarting = !result.ready
+            watchServer(result.newAddress)
         }
+    }
+
+    /** Looks at a server that has not answered yet, unless that is going on already. */
+    fun checkServer() {
+        if (readyWatch?.isActive != true) watchServer(newAddress = false)
+    }
+
+    private fun watchServer(newAddress: Boolean) {
+        stopWatchingServer()
+        val server = ownServer?.takeIf { !it.ready } ?: return
+        cloudChecking = true
+        readyWatch = scope.launch {
+            val watch = ReadyWatch(newAddress)
+            var next = ReadyWatch.Next.AGAIN
+            while (next == ReadyWatch.Next.AGAIN) {
+                delay(watch.pauseMs())
+                val error = withContext(Dispatchers.IO) {
+                    try {
+                        ServerClient(server.url, server.code).check()
+                        null
+                    } catch (e: Exception) {
+                        e
+                    }
+                }
+                next = watch.looked(error)
+            }
+            cloudChecking = false
+            if (ownServer?.url != server.url) return@launch
+            if (next == ReadyWatch.Next.READY) {
+                val ready = server.withReady()
+                prefs.cloudServer = ready.toJson()
+                ownServer = ready
+                startSync()
+            } else if (next == ReadyWatch.Next.REFUSED) {
+                cloudProblem = "Your server did not accept its own access code. Tap Repair"
+            }
+        }
+    }
+
+    private fun stopWatchingServer() {
+        readyWatch?.cancel()
+        readyWatch = null
+        cloudChecking = false
     }
 
     /** Installs the server again with the token kept on this phone. */
@@ -453,11 +501,11 @@ class RecordingManager(context: Context) {
         vault.clear()
         useOwnServer(null)
         cloudProblem = null
-        cloudStarting = false
         return null
     }
 
     private fun useOwnServer(server: CloudServer?) {
+        stopWatchingServer()
         prefs.cloudServer = server?.toJson()
         ownServer = server
         schedules = null
@@ -478,7 +526,7 @@ class RecordingManager(context: Context) {
                     ) {
                         null
                     } else {
-                        installServer(token, server.accountId) {}.server
+                        installServer(token, server.accountId) {}.server.withReady() // it answered just now
                     }
                 } catch (e: Exception) {
                     null // tried again the next time; the server that is there keeps working
@@ -494,7 +542,6 @@ class RecordingManager(context: Context) {
             CloudflareApi(token),
             serverFiles(),
             BuildConfig.APP_VERSION_CODE,
-            probe = { url, code -> ServerClient(url, code).info() },
             randomText = { length ->
                 val bytes = ByteArray(length).also(random::nextBytes)
                 Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).take(length)
@@ -519,6 +566,7 @@ class RecordingManager(context: Context) {
 
     /** The app came on screen or left it. While it is on screen, look for recordings that schedules have made. */
     fun onScreen(visible: Boolean) {
+        if (visible) checkServer()
         watching?.cancel()
         watching = if (!visible) {
             null

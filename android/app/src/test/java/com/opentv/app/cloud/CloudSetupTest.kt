@@ -3,7 +3,6 @@ package com.opentv.app.cloud
 import com.opentv.app.record.LoopbackExchange
 import com.opentv.app.record.LoopbackWebServer
 import com.opentv.app.record.MiniJson
-import com.opentv.app.record.ServerException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,24 +138,13 @@ class CloudSetupTest {
         listOf(ServerModule("index.js", "// বাংলা\nexport default {}".toByteArray()), ServerModule("hub.js", "x".toByteArray())),
     )
     private var counter = 0
-    private val probed = ArrayList<Pair<String, String>>()
-    private var probeFailures = 0
-    private var probeError: () -> Exception = { IOException("not yet") }
 
     @Before fun start() = cloud.start()
     @After fun stop() = cloud.stop()
 
     private fun setup(build: Long = 100, files: ServerBundle = bundle) = CloudSetup(
         CloudflareApi(TOKEN, cloud.base), files, build,
-        probe = { url, code ->
-            probed.add(url to code)
-            if (probeFailures > 0) {
-                probeFailures--
-                throw probeError()
-            }
-        },
         randomText = { n -> "Ab" + (counter++).toString().padStart(n - 2, 'x') },
-        pause = {},
     )
 
     private fun problem(block: () -> Unit): String {
@@ -173,16 +161,16 @@ class CloudSetupTest {
         val steps = ArrayList<CloudStep>()
         val result = setup().run(progress = { steps.add(it) })
         assertEquals(CloudStep.values().toList(), steps)
-        assertTrue(result.ready)
+        assertTrue(result.newAddress)
         assertTrue(cloud.published)
         val server = result.server
+        assertFalse(server.ready) // nothing was asked of it: the viewer does not wait
         assertEquals("https://opentv-app.${cloud.subdomain}.workers.dev", server.url)
         assertTrue(cloud.subdomain!!.startsWith("opentv-ab"))
         assertEquals(32, server.code.length)
         assertEquals("acc1", server.accountId)
         assertEquals(100L, server.build)
         assertEquals(bundle.hash, server.bundleHash)
-        assertEquals(listOf(server.url to server.code), probed)
         assertEquals(setOf("Bearer $TOKEN"), cloud.seenAuth)
 
         val meta = cloud.uploads.single()
@@ -201,7 +189,9 @@ class CloudSetupTest {
 
     @Test fun `a second phone finds the server and keeps its code and classes`() {
         val first = setup().run().server
-        val second = setup().run().server
+        val again = setup().run()
+        val second = again.server
+        assertFalse(again.newAddress)
         assertEquals(first.code, second.code)
         assertEquals(first.url, second.url)
         assertFalse("migrations" in cloud.uploads.last())
@@ -231,7 +221,7 @@ class CloudSetupTest {
 
     @Test fun `a migration conflict is sent again without the migration`() {
         cloud.migrationConflictOnce = true
-        assertTrue(setup().run().ready)
+        setup().run()
         assertFalse("migrations" in cloud.uploads.single())
     }
 
@@ -248,20 +238,6 @@ class CloudSetupTest {
         assertTrue(cloud.subdomain!!.startsWith("opentv-"))
     }
 
-    @Test fun `a slow new address is waited for, and reported when still silent`() {
-        probeFailures = 3
-        assertTrue(setup().run().ready)
-        assertEquals(4, probed.size)
-        probeFailures = 1000
-        assertFalse(setup().run().ready)
-    }
-
-    @Test fun `a server that keeps refusing the code is an error`() {
-        probeFailures = 1000
-        probeError = { ServerException(401, "unauthorized", null) }
-        assertTrue(problem { setup().run() }.contains("access code"))
-    }
-
     @Test fun `refusals are told in words a viewer understands`() {
         cloud.refuse = 403 to (9109 to "Invalid access token")
         assertTrue(problem { setup().run() }.startsWith("Cloudflare did not accept the token"))
@@ -274,7 +250,7 @@ class CloudSetupTest {
     @Test fun `a token without an account and no internet are explained`() {
         cloud.accounts = emptyList()
         assertTrue(problem { setup().run() }.contains("cannot see your account"))
-        val offline = CloudSetup(CloudflareApi(TOKEN, "http://127.0.0.1:1"), bundle, 1, { _, _ -> }, { "x".repeat(it) }, {})
+        val offline = CloudSetup(CloudflareApi(TOKEN, "http://127.0.0.1:1"), bundle, 1, { "x".repeat(it) })
         assertTrue(problem { offline.run() }.startsWith("Could not reach Cloudflare"))
     }
 
@@ -285,6 +261,10 @@ class CloudSetupTest {
         assertEquals(server.code, again.code)
         assertEquals(server.build, again.build)
         assertEquals(server.bundleHash, again.bundleHash)
+        assertFalse(again.ready)
+        assertTrue(CloudServer.fromJson(server.withReady().toJson())!!.ready)
+        // saved by the version before this one, which had no such mark: it has been running for a while
+        assertTrue(CloudServer.fromJson("""{"url":"https://x.example","code":"c"}""")!!.ready)
         assertNull(CloudServer.fromJson(null))
         assertNull(CloudServer.fromJson("{}"))
         assertNull(CloudServer.fromJson("not json"))

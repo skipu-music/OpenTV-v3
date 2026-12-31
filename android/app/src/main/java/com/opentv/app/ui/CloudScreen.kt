@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -26,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,8 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opentv.app.MainViewModel
@@ -52,7 +48,8 @@ import kotlinx.coroutines.delay
 
 /**
  * Connecting the viewer's own Cloudflare account. The viewer makes a token on Cloudflare's page (the permissions are
- * chosen already), copies it and comes back; the app picks it up and installs the recorder server by itself.
+ * chosen already), copies it and comes back; the app picks it up and installs the recorder server by itself. There is
+ * nothing to paste.
  */
 @Composable
 fun CloudScreen(vm: MainViewModel) {
@@ -61,48 +58,52 @@ fun CloudScreen(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
     val server = recorder.ownServer
     val step = recorder.cloudStep
-    var waiting by rememberSaveable { mutableStateOf(false) } // the viewer went to make a token
+    var auto by rememberSaveable { mutableStateOf(true) } // take a copied token unasked (not right after Disconnect)
+    var away by rememberSaveable { mutableStateOf(false) } // "Open Cloudflare" was tapped
+    var left by remember { mutableStateOf(false) } // ... and the browser came up
     var copied by rememberSaveable { mutableStateOf(false) } // a copied token is in use: clear it once connected
     var renew by rememberSaveable { mutableStateOf(false) }
-    var typed by remember { mutableStateOf("") } // not saved anywhere: it is a secret
+    var lastToken by remember { mutableStateOf<String?>(null) } // only in memory: it is a secret
     var hint by remember { mutableStateOf<String?>(null) }
     var askDisconnect by remember { mutableStateOf(false) }
 
     fun connect(token: String) {
         hint = null
-        waiting = false
+        away = false
         renew = false
-        typed = ""
+        copied = true
+        lastToken = token
         recorder.connectCloud(token)
     }
 
-    fun useCopied(sayWhy: Boolean) {
-        val text = copiedText(context)
-        val token = TokenText.fromClipboard(text)
-        if (token != null) {
-            copied = true
-            connect(token)
-        } else if (TokenText.isGlobalKey(text)) {
-            hint = "That is the Global API Key, which opens your whole account. Please create a token instead"
-        } else if (sayWhy) {
-            hint = "No Cloudflare token is copied yet"
-        }
-    }
-
-    // Back from the browser: the clipboard can be read only once the window has the focus again.
+    // The clipboard can be read only while the window has the focus: on opening this page and on coming back to it.
     val focused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(focused, waiting) {
-        if (focused && waiting && recorder.cloudStep == null) {
+    val wanted = (server == null || renew) && step == null
+    LaunchedEffect(focused, wanted, auto) {
+        if (!focused) {
+            if (away) left = true
+        } else if (wanted && auto) {
             delay(300)
-            useCopied(sayWhy = false)
+            val text = copiedText(context)
+            val token = TokenText.fromClipboard(text)
+            when {
+                // the same one again only with "Try again": it would fail the same way over and over
+                token != null -> if (token != lastToken) connect(token)
+                TokenText.isGlobalKey(text) ->
+                    hint = "That is the Global API Key, which opens your whole account. Please create a token instead"
+                left -> hint = "No token copied yet. On Cloudflare's page tap Copy next to the token, then come back"
+            }
+            left = false
         }
     }
     LaunchedEffect(copied, step, server) {
         if (copied && step == null && server != null && recorder.cloudProblem == null) {
             forgetCopied(context)
             copied = false
+            lastToken = null
         }
     }
+    LaunchedEffect(server?.url) { recorder.checkServer() }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Your Cloudflare server", onBack = { vm.back() })
@@ -118,14 +119,20 @@ fun CloudScreen(vm: MainViewModel) {
                     }
                     if (server.accountName.isNotEmpty()) Text(server.accountName, color = cs.onSurface, fontSize = 13.sp)
                     Text(server.url, color = cs.onSurfaceVariant, fontSize = 12.sp)
-                    Text("Server recordings and schedules now use your own server.", color = cs.onSurface)
-                    if (recorder.cloudStarting) {
-                        Text(
-                            "It is installed but does not answer yet. A new address can take a few minutes.",
-                            color = cs.onSurfaceVariant,
-                            fontSize = 13.sp,
-                        )
+                    if (!server.ready && recorder.cloudChecking) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                "Starting up. A new address can take a few minutes. You do not have to wait here.",
+                                color = cs.onSurface,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    } else if (!server.ready) {
+                        Text("Your server has not answered yet.", color = cs.onSurface, fontSize = 13.sp)
+                        TextButton(onClick = { recorder.checkServer() }) { Text("Check again") }
                     }
+                    Text("Server recordings and schedules now use your own server.", color = cs.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { vm.navigate(Screen.Schedules) }) { Text("Schedules") }
                         TextButton(onClick = { vm.navigate(Screen.ServerStorage) }) { Text("Storage") }
@@ -161,29 +168,36 @@ fun CloudScreen(vm: MainViewModel) {
                             Text(item.label, color = if (item <= step) cs.onSurface else cs.onSurfaceVariant)
                         }
                     }
-                    Text("This can take a minute or two.", color = cs.onSurfaceVariant, fontSize = 12.sp)
+                    Text("This takes a few seconds.", color = cs.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
 
             (recorder.cloudProblem ?: hint)?.takeIf { step == null }?.let {
-                Card { Text(it, color = cs.error) }
+                Card {
+                    Text(it, color = cs.error)
+                    val again = lastToken
+                    if (recorder.cloudProblem != null && again != null) {
+                        TextButton(onClick = { connect(again) }) { Text("Try again") }
+                    }
+                }
             }
 
-            if ((server == null || renew) && step == null) {
+            if (wanted) {
                 Card {
-                    Text("1. Create a token", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
+                    Text("Create a token", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Sign in on Cloudflare's page, or sign up first (Google works). Create the token there and " +
-                            "tap Copy. Change nothing else.",
+                        "Sign in on Cloudflare's page, or sign up first (Google works). Create the token there, tap " +
+                            "Copy and come back. The app connects by itself.",
                         color = cs.onSurface,
                     )
                     Button(
                         onClick = {
                             hint = null
+                            auto = true
                             if (openPage(context, TokenText.CREATE_URL)) {
-                                waiting = true
+                                away = true
                             } else {
-                                hint = "This device has no web browser. Make the token on a phone or computer and type it below"
+                                hint = "No web browser was found on this device. Install one (Chrome, for example) and try again"
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -200,30 +214,6 @@ fun CloudScreen(vm: MainViewModel) {
                         color = cs.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
-                }
-                Card {
-                    Text("2. Come back here", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
-                    Text("The app picks up the copied token by itself.", color = cs.onSurface)
-                    TextButton(onClick = { useCopied(sayWhy = true) }) { Text("Use the copied token") }
-                    OutlinedTextField(
-                        value = typed,
-                        onValueChange = {
-                            typed = it
-                            hint = null
-                        },
-                        label = { Text("Or paste the token here") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = typed.isNotBlank(),
-                        onClick = {
-                            val token = TokenText.fromInput(typed)
-                            if (token != null) connect(token) else hint = "That does not look like a Cloudflare token"
-                        },
-                    ) { Text("Connect") }
                 }
             }
 
@@ -253,6 +243,8 @@ fun CloudScreen(vm: MainViewModel) {
                 Scaled {
                     TextButton(onClick = {
                         askDisconnect = false
+                        auto = false // or a token still copied would connect it again at once
+                        lastToken = null
                         hint = recorder.disconnectCloud()
                     }) { Text("Disconnect") }
                 }

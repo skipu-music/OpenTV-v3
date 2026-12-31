@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,7 @@ fun RecordChooserPanel(
     var code by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { recorder.checkServer() } // a brand new server may have started meanwhile
 
     var timerOpen by remember { mutableStateOf(false) }
     var stopHours by remember { mutableStateOf("") }
@@ -129,6 +131,7 @@ fun RecordChooserPanel(
             detail = when {
                 !recorder.serverConfigured -> "Connect your own free Cloudflare account to use it."
                 !recorder.hasServerCode -> "Keeps recording even if your phone goes offline. Asks for the access code once."
+                recorder.cloudStarting -> "Your new server is still starting. If this fails, try again in a few minutes."
                 plan.stopAfterMs > 0L -> "Records until your stop time, even offline. Saved to your phone when it is online."
                 else -> "Goes on up to 30 minutes if your phone is offline. Saved to your phone when it is online."
             },

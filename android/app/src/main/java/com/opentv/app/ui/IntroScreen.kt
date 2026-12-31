@@ -36,10 +36,10 @@ import com.opentv.app.R
 import kotlinx.coroutines.delay
 
 /** The opening video's own background (it is one flat dark colour at the top and bottom edge); also the system's start screen colour. */
-private val IntroBackground = Color(0xFF0C1016)
+private val IntroBackground = Color(0xFF0A1014)
 
 /**
- * The app's opening: the supplied OpenTV animation (res/raw/opentv_intro.mp4), played once with its sound, full
+ * The app's opening: the supplied OpenTV animation (res/raw/opentv_intro.mp4, which has no sound), played once, full
  * screen, with no controls and no other picture. It plays over whatever else is playing (no audio focus is taken, so a
  * song keeps going), pauses if the app is left meanwhile, and tells [onFinished] when it has ended or cannot be played.
  * After the end its last picture simply stays, until the screen is replaced.

@@ -53,7 +53,8 @@ private val PrivacySections = listOf(
     Section(
         "Your own Cloudflare server",
         "Only if you connect your Cloudflare account: the app uses the token you give it to install the recording " +
-            "server in your account and to update it. The token is kept encrypted on your phone and is sent only to " +
+            "server in your account and to update it. While the connecting page is open, the app looks at the clipboard " +
+            "for a copied Cloudflare token and ignores anything else. The token is kept encrypted on your phone and is sent only to " +
             "Cloudflare. Your server recordings then go to your own account, not to the developer.",
     ),
     Section(

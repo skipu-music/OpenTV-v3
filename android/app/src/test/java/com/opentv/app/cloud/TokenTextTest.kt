@@ -21,10 +21,4 @@ class TokenTextTest {
         assertNull(TokenText.fromClipboard("cfk_" + "a".repeat(48)))
         assertTrue(TokenText.isGlobalKey("cfk_" + "a".repeat(48)))
     }
-
-    @Test fun `a typed token may be of the older form`() {
-        assertEquals("a".repeat(40), TokenText.fromInput(" " + "a".repeat(40) + " "))
-        assertNull(TokenText.fromInput("too short"))
-        assertNull(TokenText.fromInput("a".repeat(20) + " " + "a".repeat(20)))
-    }
 }
