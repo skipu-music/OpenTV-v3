@@ -1,5 +1,7 @@
 package com.opentv.app.ui
 
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -7,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.RemoteViews
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -40,7 +44,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.opentv.app.MainActivity
 import com.opentv.app.MainViewModel
+import com.opentv.app.R
 import com.opentv.app.Screen
 import com.opentv.app.cloud.CloudStep
 import com.opentv.app.cloud.TokenText
@@ -187,7 +193,7 @@ fun CloudScreen(vm: MainViewModel) {
                     Text("Create a token", color = cs.onSurface, style = MaterialTheme.typography.titleSmall)
                     Text(
                         "Sign in on Cloudflare's page, or sign up first (Google works). Create the token there, tap " +
-                            "Copy and come back. The app connects by itself.",
+                            "Copy, then tap \"Back to OpenTV\" at the bottom. The app connects by itself.",
                         color = cs.onSurface,
                     )
                     Button(
@@ -203,8 +209,8 @@ fun CloudScreen(vm: MainViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Open Cloudflare") }
                     Text(
-                        "New account? If you do not land on the token page after signing up, come back and tap the " +
-                            "button again.",
+                        "New account? If you do not land on the token page after signing up, close the page and tap " +
+                            "the button again.",
                         color = cs.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
@@ -259,11 +265,42 @@ private fun Card(content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().cardStyle().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 }
 
+/**
+ * Cloudflare's page in a browser tab on top of the app (a Custom Tab: the viewer's own browser, with its sign-ins),
+ * with a button at the bottom that closes it. An app behind the browser cannot see that something was copied, so the
+ * tab cannot close by itself. A browser without such tabs just opens the page.
+ */
 private fun openPage(context: Context, url: String): Boolean = try {
-    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    CustomTabsIntent.Builder()
+        .setShowTitle(true)
+        .setUrlBarHidingEnabled(false) // or the bars, button included, slide away on scrolling
+        .setSecondaryToolbarViews(
+            RemoteViews(context.packageName, R.layout.browser_back_bar), intArrayOf(R.id.back_to_app), backToApp(context),
+        )
+        .build()
+        .launchUrl(context, Uri.parse(url))
     true
 } catch (e: ActivityNotFoundException) {
     false
+}
+
+/** What the button does. MainActivity is singleTask: starting it again closes the tab that lies on top of it. */
+private fun backToApp(context: Context): PendingIntent {
+    // the action keeps this apart from the notifications' intents for the same activity
+    val intent = Intent(context, MainActivity::class.java)
+        .setAction("com.opentv.app.BACK_FROM_BROWSER")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // Android 15: the browser may open the app with it only if the app says so
+    @Suppress("DEPRECATION")
+    val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+        ActivityOptions.makeBasic()
+            .setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            .toBundle()
+    } else {
+        null
+    }
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    return PendingIntent.getActivity(context, 0, intent, flags, options)
 }
 
 private fun clipboard(context: Context) = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

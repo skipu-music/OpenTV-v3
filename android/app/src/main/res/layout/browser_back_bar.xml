@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bar under the browser tab that opens Cloudflare's page (see CloudScreen). The browser draws it, from these
+     views: only plain ones work here. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#131824"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/back_to_app"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/back_to_app_button"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:minHeight="48dp"
+        android:padding="12dp"
+        android:text="@string/back_to_app"
+        android:textColor="#240E00"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+</FrameLayout>
